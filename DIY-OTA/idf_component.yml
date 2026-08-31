@@ -1,0 +1,5 @@
+version: "0.1.0"
+description: "DIY-OTA: a lightweight OTA-update client, with esp-idf (C) and Arduino (C++) interfaces."
+url: "https://github.com/your-org/DIY-OTA"
+dependencies:
+  idf: ">=4.4"
