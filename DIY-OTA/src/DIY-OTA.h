@@ -9,17 +9,6 @@
 #include <Arduino.h>
 
 /**
- * @brief Optional diagnostics hook.
- *
- * Called by the library to let the sketch run its own health checks as
- * part of the OTA decision flow.
- *
- * @return true  Diagnostics passed, it is safe to proceed.
- * @return false Diagnostics failed, the library should not proceed with OTA.
- */
-typedef bool (*DiyOtaDiagnoseCallback)();
-
-/**
  * @brief DIY-OTA client for Arduino sketches.
  *
  * Usage:
@@ -38,6 +27,16 @@ public:
     ~DIYOTA();
 
     /**
+     * @brief Optional diagnostics hook.
+     *
+     * Runs the sketch's own health checks as part of the OTA decision flow.
+     *
+     * @return true  Diagnostics passed, it is safe to proceed.
+     * @return false Diagnostics failed, the library should not proceed with OTA.
+     */
+    bool diyOtaDiagnose();
+
+    /**
      * @brief Configure the OTA client. Must be called once before
      *        periodicCheck() or check().
      *
@@ -54,8 +53,7 @@ public:
      */
     bool setup(const String &apiKey,
                const String &modelName,
-               const String &serverPem,
-               DiyOtaDiagnoseCallback diagnoseCallback = nullptr);
+               const String &serverPem);
 
     /**
      * @brief Start (or restart) periodic background OTA checks.
@@ -77,6 +75,5 @@ private:
     DIYOTA(const DIYOTA &) = delete;
     DIYOTA &operator=(const DIYOTA &) = delete;
 
-    DiyOtaDiagnoseCallback _diagnoseCallback;
     bool _isSetup;
 };

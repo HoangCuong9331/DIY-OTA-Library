@@ -6,7 +6,11 @@
 #include "DIY-OTA.h"
 #include "diy_ota.h"
 
-static DiyOtaDiagnoseCallback s_diagnoseCallback = nullptr;
+bool DIYOTA::diyOtaDiagnose() __attribute__((weak));
+
+bool DIYOTA::diyOtaDiagnose() {
+    return true;
+}
 
 static bool diagnoseTrampoline()
 {
@@ -17,30 +21,22 @@ static bool diagnoseTrampoline()
 }
 
 DIYOTA::DIYOTA()
-    : _diagnoseCallback(nullptr), _isSetup(false)
+    : _isSetup(false)
 {
 }
 
 DIYOTA::~DIYOTA()
 {
-    if (s_diagnoseCallback == _diagnoseCallback) {
-        s_diagnoseCallback = nullptr;
-    }
 }
 
 bool DIYOTA::setup(const String &apiKey,
                     const String &modelName,
-                    const String &serverPem,
-                    DiyOtaDiagnoseCallback diagnoseCallback)
+                    const String &serverPem)
 {
-    _diagnoseCallback = diagnoseCallback;
-    s_diagnoseCallback = diagnoseCallback;
-
     esp_err_t err = diy_ota_setup(apiKey.c_str(),
                                    modelName.c_str(),
                                    serverPem.c_str(),
-                                   nullptr, // secretPem: not exposed in the Arduino API
-                                   diagnoseCallback != nullptr ? diagnoseTrampoline : nullptr);
+                                   nullptr);
 
     _isSetup = (err == ESP_OK);
     return _isSetup;

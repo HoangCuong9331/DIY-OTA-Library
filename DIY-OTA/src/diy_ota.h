@@ -11,30 +11,29 @@
 #include <stdint.h>
 #include "esp_err.h"
 
+typedef struct {
+    const char *api_key;
+    const char *model_name;
+    const char *cloud_pem;
+    const char *secret_pem; // optional, may be NULL
+} ota_setup_config_t;
+
+typedef struct {
+    char *api_key;
+    char *model_name;
+    char *cloud_pem;
+    char *secret_pem; // may be NULL
+    diy_ota_update_prepare_cb_t update_prepare_cb;
+    uint32_t interval_sec;
+} ota_task_params_t;
+
 /**
- * @brief Optional diagnostics hook.
- *
- * Called by the library to let the application run its own health checks
- * (e.g. sensor sanity, connectivity) as part of the OTA decision flow.
+ * @brief Run diagnostics as part of the OTA decision flow.
  *
  * @return true  Diagnostics passed, it is safe to proceed.
  * @return false Diagnostics failed, the library should not proceed with OTA.
  */
-typedef bool (*diy_ota_diagnose_cb_t)(void);
-
-/**
- * @brief Update-prepare hook.
- *
- * Called by the library immediately before an available update is applied,
- * giving the application a chance to prepare for the upcoming restart
- * (e.g. flush logs, persist state, gracefully close connections).
- *
- * @return ESP_OK               Application is ready, proceed with the update.
- * @return (any other esp_err_t) Abort the update; the value is propagated
- *                               back to the caller of diy_ota_check() /
- *                               surfaced via the periodic-check logs.
- */
-typedef esp_err_t (*diy_ota_update_prepare_cb_t)(void);
+bool diy_ota_diagnose(void);
 
 /**
  * @brief Initialize the DIY-OTA library.
@@ -48,17 +47,12 @@ typedef esp_err_t (*diy_ota_update_prepare_cb_t)(void);
  * @param secret_pem   NUL-terminated PEM client certificate/key (or other
  *                     shared secret) used for client authentication.
  *                     Pass NULL if not required by the server.
- * @param diagnose_cb  Optional diagnostics callback. Pass NULL to skip.
  *
  * @return ESP_OK on success.
  * @return ESP_ERR_INVALID_ARG if a required argument is missing/invalid.
  * @return ESP_ERR_INVALID_STATE if already initialized.
  */
-esp_err_t diy_ota_setup(const char *api_key,
-                         const char *model_name,
-                         const char *cloud_pem,
-                         const char *secret_pem,
-                         diy_ota_diagnose_cb_t diagnose_cb);
+esp_err_t diy_ota_setup(const ota_setup_config_t *config);
 
 /**
  * @brief Start (or restart) periodic background OTA checks.
