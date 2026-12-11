@@ -1,5 +1,10 @@
-version: "0.1.0"
-description: "DIY-OTA: a lightweight OTA-update client, with esp-idf (C) and Arduino (C++) interfaces."
-url: "https://github.com/your-org/DIY-OTA"
+version: "0.2.0"
+description: "DIY-OTA: OTA-update client for the ota-distribute server (device keys, signed downloads, optional pre-encrypted images), with esp-idf (C) and Arduino (C++) interfaces."
+url: "https://github.com/HoangCuong9331/DIY-OTA-Library"
 dependencies:
-  idf: ">=4.4"
+  idf: ">=5.1"
+  espressif/esp_encrypted_img: "^2.0.1"
+files:
+  exclude:
+    - "build/**/*"
+    - "examples/**/build/**/*"

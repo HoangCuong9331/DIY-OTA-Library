@@ -2,8 +2,12 @@
  * @file diy_ota.h
  * @brief DIY-OTA public interface for esp-idf (pure C).
  *
- * This header only declares the public API surface of the DIY-OTA
- * library for esp-idf based projects.
+ * Talks to the ota-distribute server:
+ *   GET {server}/api/v2/firmware?model=<model>                (Bearer device key)
+ *   GET {server}/api/v2/firmware/download/<model>/<version>   (Bearer device key)
+ * then downloads the signed URL with esp_https_ota. When a secret_pem (RSA-3072
+ * private key) is configured, images produced by esp_enc_img_gen.py
+ * (espressif/esp_encrypted_img) are decrypted on the fly.
  */
 #pragma once
 
@@ -11,61 +15,82 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-typedef struct {
-    const char *api_key;
-    const char *model_name;
-    const char *cloud_pem;
-    const char *secret_pem; // optional, may be NULL
-} ota_setup_config_t;
-
-typedef struct {
-    char *api_key;
-    char *model_name;
-    char *cloud_pem;
-    char *secret_pem; // may be NULL
-    diy_ota_update_prepare_cb_t update_prepare_cb;
-    uint32_t interval_sec;
-} ota_task_params_t;
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /**
- * @brief Run diagnostics as part of the OTA decision flow.
+ * @brief Update-prepare hook.
  *
- * @return true  Diagnostics passed, it is safe to proceed.
- * @return false Diagnostics failed, the library should not proceed with OTA.
+ * Called immediately before an available update is downloaded and applied,
+ * giving the application a chance to prepare for the upcoming restart
+ * (flush logs, persist state, close connections).
+ *
+ * @return ESP_OK to proceed; any other value aborts the update and is
+ *         returned by diy_ota_check().
+ */
+typedef esp_err_t (*diy_ota_update_prepare_cb_t)(void);
+
+/**
+ * @brief Called after a new image was written and set as boot partition.
+ *
+ * When NULL the library calls esp_restart() itself. Set it when the
+ * application wants to restart on its own terms (e.g. raise a flag that the
+ * main loop handles).
+ */
+typedef void (*diy_ota_update_done_cb_t)(void);
+
+typedef struct {
+    /** Server base URL, e.g. "https://ota.example.com:8443". NULL → CONFIG_DIY_OTA_SERVER_URL. */
+    const char *server_url;
+    /** Device key of the model (shown once in the DIY Manager app). Required. */
+    const char *api_key;
+    /** Model name registered on the server, e.g. "Li3001". Required. */
+    const char *model_name;
+    /** NUL-terminated PEM certificate used to verify the server's TLS identity. Required. */
+    const char *cloud_pem;
+    /**
+     * NUL-terminated PEM RSA-3072 private key used to decrypt pre-encrypted
+     * firmware. NULL → firmware is expected as a plain image.
+     * Requires CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y.
+     */
+    const char *secret_pem;
+    /** Optional, see diy_ota_update_done_cb_t. */
+    diy_ota_update_done_cb_t update_done_cb;
+} ota_setup_config_t;
+
+/**
+ * @brief Run diagnostics for a freshly updated image.
+ *
+ * Weak default returns true. Override it in the application to run health
+ * checks; it is called by diy_ota_setup() when the running image is still
+ * pending verification. false rolls back to the previous image and reboots.
  */
 bool diy_ota_diagnose(void);
 
 /**
  * @brief Initialize the DIY-OTA library.
  *
- * Must be called once before diy_ota_check() or diy_ota_periodic_check().
- *
- * @param api_key      API key used to authenticate with the DIY-OTA server.
- * @param model_name   Device/model identifier reported to the server.
- * @param cloud_pem    NUL-terminated PEM root certificate used to verify the
- *                     OTA/cloud server's TLS identity.
- * @param secret_pem   NUL-terminated PEM client certificate/key (or other
- *                     shared secret) used for client authentication.
- *                     Pass NULL if not required by the server.
+ * Copies the configuration and confirms (or rolls back) a freshly updated
+ * image using diy_ota_diagnose(). Must be called once before
+ * diy_ota_check() or diy_ota_periodic_check().
  *
  * @return ESP_OK on success.
- * @return ESP_ERR_INVALID_ARG if a required argument is missing/invalid.
+ * @return ESP_ERR_INVALID_ARG if a required field is missing.
  * @return ESP_ERR_INVALID_STATE if already initialized.
+ * @return ESP_ERR_NOT_SUPPORTED if secret_pem is set but
+ *         CONFIG_ESP_HTTPS_OTA_DECRYPT_CB is disabled.
+ * @return ESP_ERR_NO_MEM on allocation failure.
  */
 esp_err_t diy_ota_setup(const ota_setup_config_t *config);
 
 /**
  * @brief Start (or restart) periodic background OTA checks.
  *
- * Spawns/reconfigures an internal task that calls the equivalent of
- * diy_ota_check() every @p interval_sec seconds until the device restarts.
+ * Spawns a task that waits CONFIG_DIY_OTA_INITIAL_DELAY_SEC, then calls the
+ * equivalent of diy_ota_check() every @p interval_sec seconds.
  *
- * @param interval_sec       Interval between checks, in seconds. Must be > 0.
- * @param update_prepare_cb  Optional callback invoked before applying an
- *                           update found during a periodic check. Pass NULL
- *                           to apply updates immediately with no hook.
- *
- * @return ESP_OK on success (background checking is now active).
+ * @return ESP_OK on success.
  * @return ESP_ERR_INVALID_ARG if interval_sec is 0.
  * @return ESP_ERR_INVALID_STATE if diy_ota_setup() has not been called.
  */
@@ -73,17 +98,26 @@ esp_err_t diy_ota_periodic_check(uint32_t interval_sec,
                                   diy_ota_update_prepare_cb_t update_prepare_cb);
 
 /**
+ * @brief Stop periodic checks started with diy_ota_periodic_check().
+ *
+ * An update that is already downloading is allowed to finish.
+ */
+esp_err_t diy_ota_stop_periodic_check(void);
+
+/**
  * @brief Perform a single, synchronous, on-demand OTA check.
  *
- * Contacts the DIY-OTA server, and if a newer version is available,
- * downloads and applies it (subject to @p update_prepare_cb approval).
- *
- * @param update_prepare_cb  Optional callback invoked before applying an
- *                           update found by this check. Pass NULL to apply
- *                           updates immediately with no hook.
+ * If the server has a newer version than the running app, calls
+ * @p update_prepare_cb, downloads and applies it, then restarts (or calls
+ * update_done_cb).
  *
  * @return ESP_OK if the check completed (whether or not an update was found).
  * @return ESP_ERR_INVALID_STATE if diy_ota_setup() has not been called.
- * @return ESP_FAIL / other esp_err_t on network, server, or update errors.
+ * @return ESP_ERR_INVALID_RESPONSE for unexpected server responses.
+ * @return other esp_err_t on network, TLS, decrypt or flash errors.
  */
 esp_err_t diy_ota_check(diy_ota_update_prepare_cb_t update_prepare_cb);
+
+#ifdef __cplusplus
+}
+#endif

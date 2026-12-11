@@ -46,14 +46,14 @@ public:
      *                         server.
      * @param serverPem        Root CA certificate (PEM) used to verify the
      *                         OTA server's TLS identity.
-     * @param diagnoseCallback Optional diagnostics callback, taking no
-     *                         arguments and returning a bool. Defaults to
-     *                         none.
+     * @param secretPem        Optional RSA-3072 private key (PEM) used to
+     *                         decrypt pre-encrypted firmware. Empty = plain.
      * @return true on success, false otherwise.
      */
     bool setup(const String &apiKey,
                const String &modelName,
-               const String &serverPem);
+               const String &serverPem,
+               const String &secretPem = String());
 
     /**
      * @brief Start (or restart) periodic background OTA checks.

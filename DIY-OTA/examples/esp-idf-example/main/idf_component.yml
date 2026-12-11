@@ -1,0 +1,3 @@
+dependencies:
+  diy_ota:
+    path: ../../..
