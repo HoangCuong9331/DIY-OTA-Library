@@ -34,7 +34,7 @@ dependencies:
   diy_ota:
     git: https://github.com/HoangCuong9331/DIY-OTA-Library.git
     path: DIY-OTA
-    version: "v0.2.0"   # a tag or commit
+    version: "0.0.2"   # a tag or commit
 ```
 
 For encrypted firmware also set `CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y`.

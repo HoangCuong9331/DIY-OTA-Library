@@ -192,10 +192,38 @@ static esp_err_t check_new_app(const esp_app_desc_t *new_app)
 }
 
 #if CONFIG_ESP_HTTPS_OTA_DECRYPT_CB
+/*
+ * With CONFIG_ESP_HTTPS_OTA_DECRYPT_CB enabled, esp_https_ota requires a
+ * decrypt_cb (begin() fails with ESP_ERR_INVALID_ARG otherwise), frees every
+ * data_out buffer after writing it, and esp_https_ota_get_img_desc() returns
+ * ESP_ERR_NOT_SUPPORTED. So plain images also go through a callback that
+ * copies the data, and the app descriptor is checked in the callback.
+ */
 typedef struct {
-    esp_decrypt_handle_t handle;
+    esp_decrypt_handle_t handle; // NULL for plain images
     bool app_desc_checked;
 } decrypt_ctx_t;
+
+/* Checks the new app's version in the first output chunk (image header,
+ * segment header and app descriptor). Frees data_out on failure. */
+static esp_err_t check_first_chunk(decrypt_ctx_t *ctx, decrypt_cb_arg_t *args)
+{
+    if (ctx->app_desc_checked) {
+        return ESP_OK;
+    }
+    ctx->app_desc_checked = true;
+    const size_t offset = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t);
+    esp_err_t err = ESP_ERR_INVALID_SIZE;
+    if (args->data_out_len >= offset + sizeof(esp_app_desc_t)) {
+        err = check_new_app((const esp_app_desc_t *)&args->data_out[offset]);
+    }
+    if (err != ESP_OK) {
+        free(args->data_out);
+        args->data_out = NULL;
+        args->data_out_len = 0;
+    }
+    return err;
+}
 
 static esp_err_t decrypt_cb(decrypt_cb_arg_t *args, void *user_ctx)
 {
@@ -220,21 +248,26 @@ static esp_err_t decrypt_cb(decrypt_cb_arg_t *args, void *user_ctx)
 
     args->data_out = pargs.data_out;
     args->data_out_len = pargs.data_out_len;
+    return check_first_chunk(ctx, args);
+}
 
-    if (!ctx->app_desc_checked) {
-        ctx->app_desc_checked = true;
-        const size_t offset = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t);
-        if (args->data_out_len < offset + sizeof(esp_app_desc_t)) {
-            free(pargs.data_out);
-            return ESP_ERR_INVALID_SIZE;
-        }
-        err = check_new_app((const esp_app_desc_t *)&args->data_out[offset]);
-        if (err != ESP_OK) {
-            free(pargs.data_out);
-        }
-        return err;
+static esp_err_t passthrough_cb(decrypt_cb_arg_t *args, void *user_ctx)
+{
+    if (args == NULL || user_ctx == NULL) {
+        return ESP_ERR_INVALID_ARG;
     }
-    return ESP_OK;
+    if (args->data_in_len == 0) {
+        args->data_out_len = 0;
+        return ESP_OK;
+    }
+    char *out = malloc(args->data_in_len); // freed by esp_https_ota after writing
+    if (out == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    memcpy(out, args->data_in, args->data_in_len);
+    args->data_out = out;
+    args->data_out_len = args->data_in_len;
+    return check_first_chunk((decrypt_ctx_t *)user_ctx, args);
 }
 #endif
 
@@ -265,6 +298,9 @@ static esp_err_t apply_update(const char *download_url)
         ota_cfg.decrypt_cb = decrypt_cb;
         ota_cfg.decrypt_user_ctx = &dctx;
         ota_cfg.enc_img_header_size = esp_encrypted_img_get_header_size();
+    } else {
+        ota_cfg.decrypt_cb = passthrough_cb; // required while the option is on
+        ota_cfg.decrypt_user_ctx = &dctx;
     }
 #endif
 
@@ -275,7 +311,10 @@ static esp_err_t apply_update(const char *download_url)
         goto abort_decrypt;
     }
 
-    if (!s_conf->secret_pem) {
+#if !CONFIG_ESP_HTTPS_OTA_DECRYPT_CB
+    /* Without the decrypt option the descriptor can be read up front; with it,
+     * check_first_chunk() does this inside the callback. */
+    {
         esp_app_desc_t desc;
         err = esp_https_ota_get_img_desc(ota, &desc);
         if (err == ESP_OK) {
@@ -285,6 +324,7 @@ static esp_err_t apply_update(const char *download_url)
             goto abort_ota;
         }
     }
+#endif
 
     while ((err = esp_https_ota_perform(ota)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
         ESP_LOGD(TAG, "Image bytes read: %d", esp_https_ota_get_image_len_read(ota));

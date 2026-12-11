@@ -1,4 +1,4 @@
-version: "0.2.0"
+version: "0.0.2"
 description: "DIY-OTA: OTA-update client for the ota-distribute server (device keys, signed downloads, optional pre-encrypted images), with esp-idf (C) and Arduino (C++) interfaces."
 url: "https://github.com/HoangCuong9331/DIY-OTA-Library"
 dependencies:
