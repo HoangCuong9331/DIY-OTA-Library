@@ -1,1 +1,561 @@
-# DIY-OTA-Library
+# DIY-OTA
+
+Update your ESP32 devices over Wi-Fi. Add this library to your project and flash it once over USB. After that, you upload each new build from the DIY Manager app on your iPhone, and your devices download and install it themselves.
+
+This guide is for anyone building with an ESP32, from a first hobby board to a small product run. You don't need to have used OTA (over-the-air) updates before.
+
+**Your first update**
+
+1. [What you need](#1-what-you-need)
+2. [Create a model in the app](#2-create-a-model-in-the-app)
+3. [Prepare your project](#3-prepare-your-project)
+4. Add the library: [ESP-IDF](#4a-esp-idf) or [Arduino](#4b-arduino)
+5. [Upload an update](#5-upload-an-update)
+6. [Check that it worked](#6-check-that-it-worked)
+
+**Going further**
+
+- [Agent mode](#agent-mode): let your coding agent do the setup
+- [Every later release](#every-later-release)
+- [Library settings](#library-settings)
+- [Encrypt your firmware](#encrypt-your-firmware)
+- [Recover from a bad update](#recover-from-a-bad-update)
+- [Keys and certificates](#keys-and-certificates)
+- [Limits](#limits)
+- [Troubleshooting](#troubleshooting)
+
+## Agent mode
+
+If you use a coding agent such as Claude Code, Codex or Cursor, it can add the library for you. [AGENTS.md](AGENTS.md) has the instructions it needs. Open your firmware project in the agent and paste this:
+
+```text
+Add DIY-OTA over-the-air updates to this ESP32 project.
+First read and follow this guide:
+https://raw.githubusercontent.com/HoangCuong9331/DIY-OTA-Library/main/AGENTS.md
+My model name is: MyDevice
+My device key and server certificate are saved in main/device_key.txt and main/server_cert.pem.
+Ask me before you flash a board.
+```
+
+Do steps [1](#1-what-you-need) and [2](#2-create-a-model-in-the-app) yourself first, because they happen in the app. Save the key in the file yourself instead of pasting it into the chat. You also upload each update yourself.
+
+## How an update reaches your device
+
+1. You upload a `.bin` file to a **model** in the app. A model is one type of hardware, and every device of that type shares it.
+2. Each device asks the server for the newest version of its model, on a schedule you choose.
+3. If that version is higher than the one it is running, the device downloads it, installs it and restarts.
+
+Every device of a model gets the same newest version. You can't target one device or release to a percentage of them. To try a build first, create a second model such as `MyDevice-test` and use it for your test devices.
+
+## 1. What you need
+
+- An ESP32-family board with Wi-Fi and at least 4 MB of flash.
+- ESP-IDF 5.1 or a later 5.x release. Arduino users need it too, as explained in the [Arduino section](#4b-arduino).
+- The DIY Manager app on your iPhone, and an Apple or Google account to sign in with.
+- The DIY Manager server certificate, a `.pem` file. Your device uses it to confirm it is talking to the real server. If you don't have it, open **Profile** in the app, tap **Join the Chat** and ask us for it.
+
+## 2. Create a model in the app
+
+1. Open the **Profile** tab and tap **Sign in**. The **Manage** tab appears once you are signed in.
+2. Open **Manage** and tap **Add model**.
+3. Enter a name of 2–32 letters, digits, `_` or `-`. Names are unique across all DIY Manager users, so a common name may be taken.
+4. Choose your chip. Leave **Encrypted firmware** off for your first update. It can't be switched on later for the same model, so [read about encryption](#encrypt-your-firmware) before you ship a product.
+5. Tap **Create model**, then copy the **device key**. It starts with `ouk_v1_`.
+
+> **Save the device key now.** It is shown only once. If you lose it you must generate a new one, and devices using the old key stop receiving updates.
+
+## 3. Prepare your project
+
+ESP-IDF and Arduino projects both need these files. To add OTA to a project you already have, make the same changes to your own files.
+
+```text
+my_device/
+├── CMakeLists.txt
+├── partitions.csv
+├── sdkconfig.defaults
+└── main/
+    ├── CMakeLists.txt
+    ├── idf_component.yml
+    ├── main.c              (main.cpp for Arduino)
+    ├── server_cert.pem
+    └── device_key.txt
+```
+
+### Set the version number
+
+Set `PROJECT_VER` in the top-level `CMakeLists.txt`, before the `project()` line:
+
+```cmake
+cmake_minimum_required(VERSION 3.16)
+set(PROJECT_VER "1.0.0")
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(my_device)
+```
+
+Use three numbers with no `v` in front. The device reads `v1.2.3` as `0.0.0`, and updates will fail.
+
+### Make room for two copies of the app
+
+An OTA update never overwrites the running app. The flash holds two app slots, `ota_0` and `ota_1`. The device runs from one, writes the new version to the other, then switches. A small `otadata` partition records which slot to boot.
+
+For a 4 MB board, create `partitions.csv` with two slots of 1.9 MB each:
+
+```csv
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x4000
+otadata,  data, ota,     0xd000,   0x2000
+phy_init, data, phy,     0xf000,   0x1000
+ota_0,    app,  ota_0,   0x10000,  0x1F0000
+ota_1,    app,  ota_1,   0x200000, 0x1F0000
+```
+
+This uses almost all of the flash. If you also need SPIFFS or LittleFS storage, make both app slots smaller by the same amount and add your partition at the end.
+
+> **Decide this before you ship.** The partition table and bootloader can only be changed over USB, not by an update from DIY Manager.
+
+### Add the key and certificate
+
+Save the server certificate as `main/server_cert.pem`. Save your device key without a line break at the end.
+
+On macOS or Linux:
+
+```bash
+printf '%s' 'ouk_v1_YOUR_KEY' > main/device_key.txt
+```
+
+In Windows PowerShell:
+
+```powershell
+Set-Content -NoNewline -Encoding ascii main/device_key.txt 'ouk_v1_YOUR_KEY'
+```
+
+Add `main/device_key.txt` to `.gitignore` so the key stays out of your repository.
+
+Now continue with [ESP-IDF](#4a-esp-idf) or [Arduino](#4b-arduino).
+
+## 4a. ESP-IDF
+
+### Add the library
+
+Create `main/idf_component.yml`. ESP-IDF downloads the library on the next build.
+
+```yaml
+dependencies:
+  diy_ota:
+    git: https://github.com/HoangCuong9331/DIY-OTA-Library.git
+    path: DIY-OTA
+    version: "0.0.2"
+  # Wi-Fi helper for this example. Leave it out if you have your own Wi-Fi code.
+  protocol_examples_common:
+    path: ${IDF_PATH}/examples/common_components/protocol_examples_common
+```
+
+### Configure the project
+
+Create `sdkconfig.defaults`:
+
+```ini
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+```
+
+The last line lets the device return to the old version if [an update is broken](#recover-from-a-bad-update).
+
+If your project already has an `sdkconfig` file, these defaults won't replace its values. Change them in `idf.py menuconfig` instead. Press `/` there to search for an option by name, without the `CONFIG_` prefix.
+
+Embed the key and certificate in `main/CMakeLists.txt`:
+
+```cmake
+idf_component_register(SRCS "main.c"
+                       INCLUDE_DIRS "."
+                       EMBED_TXTFILES "server_cert.pem" "device_key.txt")
+```
+
+### Write the code
+
+This is a complete `main/main.c`. Replace `MyDevice` with your exact model name. Capital letters matter.
+
+```c
+#include "diy_ota.h"
+#include "esp_app_desc.h"
+#include "esp_err.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "nvs_flash.h"
+#include "protocol_examples_common.h"
+
+// ESP-IDF names embedded files _binary_<file name>_start.
+extern const char server_cert[] asm("_binary_server_cert_pem_start");
+extern const char device_key[]  asm("_binary_device_key_txt_start");
+
+void app_main(void)
+{
+    ESP_LOGI("app", "Hello from version %s", esp_app_get_description()->version);
+
+    ESP_ERROR_CHECK(nvs_flash_init());
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+
+    const ota_setup_config_t config = {
+        .api_key    = device_key,
+        .model_name = "MyDevice",
+        .cloud_pem  = server_cert,
+    };
+    // Call this on every boot. It also confirms a newly installed update.
+    ESP_ERROR_CHECK(diy_ota_setup(&config));
+
+    // Joins the Wi-Fi network you set in menuconfig.
+    ESP_ERROR_CHECK(example_connect());
+
+    // Check every 5 minutes while testing. Use hours in a real product.
+    ESP_ERROR_CHECK(diy_ota_periodic_check(5 * 60, NULL));
+}
+```
+
+Checks run in their own FreeRTOS task, so your code carries on as usual. The first one is 60 seconds after you call `diy_ota_periodic_check()`.
+
+### Flash once over USB
+
+Set the chip on your board:
+
+```bash
+idf.py set-target esp32c3
+```
+
+Open the settings and enter your Wi-Fi name and password under **Example Connection Configuration**:
+
+```bash
+idf.py menuconfig
+```
+
+Build, flash and open the serial log:
+
+```bash
+idf.py build flash monitor
+```
+
+Then [check the first log message](#check-the-first-log-message).
+
+## 4b. Arduino
+
+You can keep writing `setup()` and `loop()` and use your Arduino libraries, but you must build with ESP-IDF, using Espressif's [Arduino as an ESP-IDF component](https://docs.espressif.com/projects/arduino-esp32/en/latest/esp-idf_component.html).
+
+> **The Arduino IDE is not supported yet.** The library needs settings and a firmware version number that an ESP-IDF build provides. For the same reason, use the functions below, not the `DIYOTA` class in `DIY-OTA.h`, which this kind of build does not include.
+
+### Add the library
+
+Create `main/idf_component.yml`. ESP-IDF downloads both the library and the Arduino core on the next build.
+
+```yaml
+dependencies:
+  espressif/arduino-esp32: "^4.0.0"
+  diy_ota:
+    git: https://github.com/HoangCuong9331/DIY-OTA-Library.git
+    path: DIY-OTA
+    version: "0.0.2"
+```
+
+Each Arduino core version works with particular ESP-IDF versions. Version 4.0.0 works with ESP-IDF 5.5. For an older ESP-IDF, choose a matching core version from Espressif's page above.
+
+### Configure the project
+
+Create `sdkconfig.defaults`:
+
+```ini
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+CONFIG_AUTOSTART_ARDUINO=y
+CONFIG_FREERTOS_HZ=1000
+```
+
+Embed the key and certificate in `main/CMakeLists.txt`:
+
+```cmake
+idf_component_register(SRCS "main.cpp"
+                       INCLUDE_DIRS "."
+                       EMBED_TXTFILES "server_cert.pem" "device_key.txt")
+```
+
+### Write the code
+
+This is a complete `main/main.cpp`. Replace the Wi-Fi details and use your exact model name. Capital letters matter.
+
+```cpp
+#include <Arduino.h>
+#include <WiFi.h>
+#include "diy_ota.h"
+#include "esp_app_desc.h"
+
+// ESP-IDF names embedded files _binary_<file name>_start.
+extern const char server_cert[] asm("_binary_server_cert_pem_start");
+extern const char device_key[]  asm("_binary_device_key_txt_start");
+
+// Lets diy_ota_setup() decide whether a new update works. Without this,
+// the Arduino core accepts every update before setup() runs.
+extern "C" bool verifyRollbackLater() { return true; }
+
+void setup()
+{
+    Serial.begin(115200);
+    Serial.printf("Hello from version %s\n", esp_app_get_description()->version);
+
+    ota_setup_config_t config = {};
+    config.api_key    = device_key;
+    config.model_name = "MyDevice";
+    config.cloud_pem  = server_cert;
+    // Call this on every boot. It also confirms a newly installed update.
+    ESP_ERROR_CHECK(diy_ota_setup(&config));
+
+    WiFi.begin("YOUR_WIFI_NAME", "YOUR_WIFI_PASSWORD");
+    while (WiFi.status() != WL_CONNECTED) {
+        delay(500);
+    }
+
+    // Check every 5 minutes while testing. Use hours in a real product.
+    ESP_ERROR_CHECK(diy_ota_periodic_check(5 * 60, NULL));
+}
+
+void loop()
+{
+    // Your own code. Update checks run in the background.
+    delay(1000);
+}
+```
+
+The first check is 60 seconds after you call `diy_ota_periodic_check()`.
+
+### Flash once over USB
+
+Set the chip on your board, then build, flash and open the serial log:
+
+```bash
+idf.py set-target esp32c3
+```
+
+```bash
+idf.py build flash monitor
+```
+
+## Check the first log message
+
+About a minute after the device joins Wi-Fi, look for this line. The number in brackets is milliseconds since boot, and yours will differ.
+
+```text
+I (64210) diy_ota: No firmware published for MyDevice yet
+```
+
+The device reached the server, and the server accepted its key. Check the model name in that line carefully, because a misspelled name gives the same message. If you see an error instead, go to [Troubleshooting](#troubleshooting).
+
+## 5. Upload an update
+
+1. Set `PROJECT_VER` to `1.0.1`. Change something you can see too, such as an LED pattern.
+2. Run `idf.py build`. Don't flash it. The end of the build output shows the size of your app and how much of the slot is free.
+3. Send `build/my_device.bin` to your iPhone, for example with AirDrop or iCloud Drive. The file is named after your project. Don't use `bootloader.bin` or a merged image.
+4. Open the file in DIY Manager from the share sheet. You can also open your model in the app, tap **Add firmware** and choose the file.
+5. Choose the model if asked, and enter version `1.0.1`. It must match `PROJECT_VER`.
+6. Add a release note if you want one, then tap **Upload firmware**.
+
+> **The upload is live immediately.** Devices can install it at their next check. An uploaded version can't be edited, replaced or deleted.
+
+## 6. Check that it worked
+
+Restart the device to avoid waiting for the next scheduled check, and watch the log with `idf.py monitor`:
+
+```text
+I (64180) diy_ota: Running 1.0.0, server has 1.0.1
+I (81450) diy_ota: Update installed
+I (81450) diy_ota: Restarting into 1.0.1
+...
+I (520) diy_ota: Diagnostics passed, marking image valid
+```
+
+Your own "Hello from version 1.0.1" line appears after the restart too. If the server has nothing newer, you see only the first line, with the same version twice.
+
+The app shows which versions you have uploaded. It does not show which version each device is running.
+
+## Every later release
+
+1. Raise `PROJECT_VER`.
+2. Build, and test on a device you can reach over USB.
+3. Upload the `.bin` with the same version number.
+
+Use plain versions such as `1.4.0`. Uploads accept suffixes like `1.4.0-beta`, but devices ignore the suffix, so a device on `1.4.0-beta` will not update to `1.4.0`.
+
+## Library settings
+
+### Prepare for an update
+
+The device restarts by itself after installing an update. To save data or switch off a motor first, pass a function to `diy_ota_periodic_check()` instead of `NULL`. It runs just before the download:
+
+```c
+static esp_err_t before_update(void)
+{
+    if (motor_is_running()) {
+        return ESP_FAIL;   // Skip this time and try again at the next check.
+    }
+    save_settings();
+    return ESP_OK;         // Go ahead.
+}
+
+diy_ota_periodic_check(6 * 3600, before_update);
+```
+
+### Check when you choose
+
+Call `diy_ota_check(NULL)`, for example when a button is pressed. It waits until the check, and any update, has finished. Call `diy_ota_stop_periodic_check()` to stop scheduled checks.
+
+### Options in menuconfig
+
+These are in `idf.py menuconfig`, under **DIY-OTA**:
+
+| Option | Default | What it sets |
+|---|---|---|
+| `DIY_OTA_SERVER_URL` | `https://piruka.ddns.net:8443` | The update server |
+| `DIY_OTA_INITIAL_DELAY_SEC` | 60 | Seconds before the first scheduled check |
+| `DIY_OTA_HTTP_TIMEOUT_MS` | 10000 | Network timeout. Raise it for weak Wi-Fi. |
+| `DIY_OTA_TASK_STACK_SIZE` | 8192 | Stack for the checking task, in bytes |
+| `DIY_OTA_TASK_PRIORITY` | 5 | FreeRTOS priority of the checking task |
+
+## Encrypt your firmware
+
+Uploads and downloads already travel over HTTPS. Encryption also stops anyone who obtains the uploaded file, including the server, from reading it. You encrypt each build on your computer, and the device decrypts it as it installs.
+
+### Create a key pair
+
+```bash
+openssl genrsa -out ota_rsa_private.pem 3072
+```
+
+```bash
+openssl rsa -in ota_rsa_private.pem -pubout -out ota_rsa_public.pem
+```
+
+> **Back up the private key and keep it secret.** Devices can only install updates encrypted for the key they already contain. If you lose the pair, you must update them over USB. Never upload or share `ota_rsa_private.pem`.
+
+### Create an encrypted model
+
+Add a new model with **Encrypted firmware** on, and import `ota_rsa_public.pem`. Use the new model's name and device key in your firmware.
+
+### Add the private key to your firmware
+
+Copy `ota_rsa_private.pem` into `main/`, add it to `.gitignore` and to `EMBED_TXTFILES`, and add this to `sdkconfig.defaults`:
+
+```ini
+CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y
+```
+
+Declare the key next to the other two:
+
+```c
+extern const char rsa_private[] asm("_binary_ota_rsa_private_pem_start");
+```
+
+Then set one more field in your config, `.secret_pem = rsa_private` in ESP-IDF or `config.secret_pem = rsa_private;` in Arduino.
+
+Anyone holding the device can read this key from its flash unless you turn on ESP-IDF flash encryption. Flash encryption permanently changes the chip, so read Espressif's guide and try it on a spare board first.
+
+### Encrypt each build before uploading
+
+Flash the first build over USB as normal, without encrypting it. For each update, run this from your project folder in an ESP-IDF terminal:
+
+```bash
+python managed_components/espressif__esp_encrypted_img/tools/esp_enc_img_gen.py encrypt build/my_device.bin ota_rsa_public.pem my_device_1.0.1_secure.bin
+```
+
+Upload the `_secure.bin` file. The app should show its type as **Encrypted image**.
+
+## Recover from a bad update
+
+With `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` on, a new version is on trial until `diy_ota_setup()` confirms it. If it crashes or restarts before then, the device returns to the previous version.
+
+By default, reaching `diy_ota_setup()` is enough to pass. To test more, define this function in your project and return `false` to go back. In an Arduino `.cpp` file, put `extern "C"` in front of it.
+
+```c
+bool diy_ota_diagnose(void)
+{
+    return my_sensor_is_working();
+}
+```
+
+It runs inside `diy_ota_setup()`, so anything it tests must already be started.
+
+After going back, the device will try the same bad version again at its next check. To stop that, fix the problem and upload a **higher** version. Devices never install a lower one, so to return to old code, rebuild it with a new, higher number.
+
+## Keys and certificates
+
+| Item | Where it belongs | If it is lost or changed |
+|---|---|---|
+| Device key | In your firmware. Keep it secret. | Generate a new one in the app. The old key stops working at once. |
+| RSA public key | In the app and on your computer | Create it again from the private key. |
+| RSA private key | In your firmware, with a secure backup | Devices need a USB update to use a new key pair. |
+| Server certificate | In your firmware. It is not secret. | Devices need the new certificate before the server starts using it. |
+
+> **"Regenerate device key" cuts off every device already in use.** They can't receive the new key over the air, because they need a working key to download anything. Only do this if the key has leaked and you can reach the devices over USB.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| File size | 20 MB, and it must also fit in your device's OTA slot |
+| Version | `MAJOR.MINOR.PATCH`, up to 31 characters, used once per model |
+| Requests | 60 per minute for each model, shared by all of its devices |
+| Download link | The device must start the download within 15 minutes |
+
+A check uses one request, and an update uses two. If many devices check at the same moment, such as after a power cut, some are refused and try again at their next check. For larger fleets, check every few hours and vary the interval between devices:
+
+```c
+#include "esp_random.h"
+
+diy_ota_periodic_check(6 * 3600 + esp_random() % 3600, NULL);
+```
+
+## Troubleshooting
+
+### In the app
+
+| Message | What to do |
+|---|---|
+| a model with this name already exists | You or another user has that name. Choose a different one. |
+| this version already exists | Raise `PROJECT_VER`, rebuild and upload again. |
+| This file is not an ESP firmware image | Choose the app `.bin` from `build/`, not an `.elf` or `.zip`. |
+| … expects encrypted firmware | [Encrypt the build](#encrypt-your-firmware) first, or use a model without encryption. |
+| The file is not a PEM public key | You probably chose the private key. Import `ota_rsa_public.pem`. |
+
+### When you build
+
+| Problem | What to do |
+|---|---|
+| `CONFIG_DIY_OTA_…` undeclared | You are building in the Arduino IDE. Build with ESP-IDF, as in the [Arduino section](#4b-arduino). |
+| Undefined reference to `DIYOTA::…` | Use the `diy_ota_…` functions instead of the `DIYOTA` class. |
+| The app is too big for its partition | Make both OTA slots larger, or make the app smaller. |
+
+### In the device log
+
+| Log message | What to do |
+|---|---|
+| Version check failed | The device can't reach or trust the server. Check Wi-Fi and the server certificate. |
+| Version check: HTTP 401 | The device key is wrong or was replaced. Check that the file has no extra spaces or line break. |
+| Version check: HTTP 403 | The key belongs to a different model. Check `model_name`. |
+| Version check: HTTP 429 | Too many requests for this model. The device tries again at its next check. |
+| No firmware published for … | If you have uploaded firmware, the model name in your code is misspelled. |
+| Downloaded image version … is not newer | The version you typed in the app doesn't match `PROJECT_VER` in the file. Raise both and upload again. |
+| secret_pem needs CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y | Turn that option on and flash over USB. |
+| Cannot start decryption | The embedded private key is not a valid RSA-3072 PEM file. |
+| esp_https_ota_begin failed, or Download failed | Check that the app fits in the OTA slot and that Wi-Fi is stable. For encrypted models, check that you encrypted with the matching public key. |
+
+### Test the key from your computer
+
+On macOS or Linux, this makes the same request as your device and shows the server's full answer:
+
+```bash
+curl --cacert main/server_cert.pem -H "Authorization: Bearer $(cat main/device_key.txt)" "https://piruka.ddns.net:8443/api/v2/firmware?model=MyDevice"
+```
+
+## License
+
+See [LICENSE](LICENSE).
