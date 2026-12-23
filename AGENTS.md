@@ -1,6 +1,6 @@
 # DIY-OTA guide for coding agents
 
-Use this file to add DIY-OTA updates to a user's ESP32 firmware project. [README.md](https://raw.githubusercontent.com/HoangCuong9331/DIY-OTA-Library/main/README.md) is the full guide for people and holds the complete example files. Read its section 3, then 4a (ESP-IDF) or 4b (Arduino), before you edit anything.
+Use this file to add DIY-OTA updates to a user's ESP32 firmware project. [README.md](https://raw.githubusercontent.com/HoangCuong9331/DIY-OTA-Library/main/README.md) is the full guide for people and holds the complete example files. Read its section 3, then 4a (ESP-IDF) or 4b (Arduino), before you edit anything. For an Arduino IDE sketch, read only 4b.
 
 If you are changing this library itself, the C API is in `DIY-OTA/src/diy_ota.h` and `diy_ota.c`.
 
@@ -45,11 +45,35 @@ If a key or certificate is missing, finish the other work and say what is missin
 |---|---|
 | `CMakeLists.txt` containing `project.cmake` | ESP-IDF. Follow README 4a. |
 | The same, plus an `arduino-esp32` dependency | Arduino as an ESP-IDF component. Follow README 4b. |
-| Only a `.ino` file, or `platformio.ini` with `framework = arduino` | Not supported as it is. Explain that it must be built with ESP-IDF, and ask before converting the project to README 4b. |
+| A `.ino` file and no `CMakeLists.txt` | Arduino IDE sketch. Follow [Arduino IDE sketches](#arduino-ide-sketches). |
+| `platformio.ini` with `framework = arduino` | Not tested. Tell the user, and ask before you try it. |
 
-ESP-IDF must be 5.1 or a later 5.x release. Check with `idf.py --version`.
+For the first two, ESP-IDF must be 5.1 or a later 5.x release. Check with `idf.py --version`.
+
+## Arduino IDE sketches
+
+These replace the ESP-IDF steps in the rest of this guide. The rules, API and version rules still apply.
+
+An update has been tested on an ESP32-C3 with Espressif's esp32 core 3.3.11. Encrypted firmware is not supported here; for that, ask before converting the project to an ESP-IDF build.
+
+1. **Library**: the `DIY-OTA` folder must be in the sketchbook's `libraries` folder.
+2. **Files**: copy `app_version.c`, `version.h` and `secrets.h` from `DIY-OTA/examples/ArduinoExample` into the sketch folder. Don't edit `app_version.c`. Without it, the device rejects every update.
+3. **Secrets**: add `secrets.h` to `.gitignore`, and ask the user to fill in the key, Wi-Fi details and certificate themselves. Don't print the file once it is filled in.
+4. **Code**: follow `ArduinoExample.ino`. Keep `verifyRollbackLater()`, and `SET_LOOP_TASK_STACK_SIZE` if the sketch calls `ota.check()`. The sketch can use the `DIYOTA` class or the C API.
+5. **Partition scheme**: one with two OTA slots, such as `min_spiffs` on a 4 MB board. If devices are already in use, a changed scheme can't reach them by OTA.
+6. **Build**: use the Arduino IDE, or `arduino-cli` with the board's own FQBN. For an ESP32-C3:
+
+   ```bash
+   arduino-cli compile --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=min_spiffs --export-binaries .
+   ```
+
+7. **Release**: raise `FW_VERSION` in `version.h`, build, and give the user the file ending in `.ino.bin`. Don't use the bootloader, partitions or merged file.
+
+The library's `diy_ota:` information messages don't normally appear in the serial output, so print the version and results from the sketch. `ota.check()` returns `true`, and `diy_ota_check()` returns `ESP_OK`, even when the server has no firmware or doesn't know the model name. Compare the name with the app.
 
 ## Changes to make
+
+For projects built with ESP-IDF:
 
 1. **Top-level `CMakeLists.txt`**: `set(PROJECT_VER "1.0.0")` before `project()`. If the project already has a version, keep it, in the form `MAJOR.MINOR.PATCH` with no `v`. `CONFIG_APP_PROJECT_VER_FROM_CONFIG` must be off, because it overrides `PROJECT_VER`.
 2. **Partition table**: an `otadata` partition and two app slots, `ota_0` and `ota_1`, of equal size. Each must be larger than the built app, with room to grow. App slot offsets must be multiples of `0x10000`.
@@ -57,7 +81,7 @@ ESP-IDF must be 5.1 or a later 5.x release. Check with `idf.py --version`.
 4. **`main/idf_component.yml`**: the `diy_ota` git dependency, with `path: DIY-OTA` and `version: "0.0.2"`.
 5. **`main/CMakeLists.txt`**: add `server_cert.pem` and `device_key.txt` to `EMBED_TXTFILES`.
 6. **Application code**: call `diy_ota_setup()` once on every boot, before anything likely to fail or restart. Call `diy_ota_periodic_check()` after the network is started.
-7. **Arduino only**: define `extern "C" bool verifyRollbackLater() { return true; }`.
+7. **Arduino code only**: define `extern "C" bool verifyRollbackLater() { return true; }`.
 
 For an encrypted model, also embed `ota_rsa_private.pem`, set `.secret_pem`, and set `CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y`.
 
@@ -91,7 +115,7 @@ Things that are easy to get wrong:
 
 ## Version rules
 
-- The version entered in the app must equal `PROJECT_VER` in the uploaded file. If not, the device downloads it, rejects it, and tries again at every check.
+- The version entered in the app must equal the version in the uploaded file (`PROJECT_VER`, or `FW_VERSION` in an Arduino IDE sketch). If not, the device downloads it, rejects it, and tries again at every check.
 - Devices install only a higher version. They compare the three numbers and ignore suffixes such as `-beta`.
 - An uploaded version can't be replaced or deleted. To undo a release, rebuild the old code with a higher version.
 
@@ -139,8 +163,8 @@ For any other message, use the troubleshooting tables in the README.
 
 ## Done when
 
-- `idf.py build` succeeds and the app fits its OTA slot.
-- `project_version` is a plain `MAJOR.MINOR.PATCH` version.
+- The build succeeds and the app fits its OTA slot.
+- The version is a plain `MAJOR.MINOR.PATCH` version.
 - Rollback is on, and `diy_ota_setup()` runs on every boot.
 - Keys are ignored by git.
 - You have told the user what you changed, what you tested and what you didn't, and their next step in the app.

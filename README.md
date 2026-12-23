@@ -50,7 +50,7 @@ Every device of a model gets the same newest version. You can't target one devic
 ## 1. What you need
 
 - An ESP32-family board with Wi-Fi and at least 4 MB of flash.
-- ESP-IDF 5.1 or a later 5.x release. Arduino users need it too, as explained in the [Arduino section](#4b-arduino).
+- One of these to build with: ESP-IDF 5.1 or a later 5.x release, or the Arduino IDE.
 - The DIY Manager app on your iPhone, and an Apple or Google account to sign in with.
 - The DIY Manager server certificate, a `.pem` file. Your device uses it to confirm it is talking to the real server. If you don't have it, open **Profile** in the app, tap **Join the Chat** and ask us for it.
 
@@ -66,7 +66,9 @@ Every device of a model gets the same newest version. You can't target one devic
 
 ## 3. Prepare your project
 
-ESP-IDF and Arduino projects both need these files. To add OTA to a project you already have, make the same changes to your own files.
+**Using the Arduino IDE?** Skip this step and go to [Arduino](#in-the-arduino-ide).
+
+Every project built with ESP-IDF needs these files. To add OTA to a project you already have, make the same changes to your own files.
 
 ```text
 my_device/
@@ -76,7 +78,7 @@ my_device/
 └── main/
     ├── CMakeLists.txt
     ├── idf_component.yml
-    ├── main.c              (main.cpp for Arduino)
+    ├── main.c              (main.cpp for Arduino code)
     ├── server_cert.pem
     └── device_key.txt
 ```
@@ -131,7 +133,7 @@ Set-Content -NoNewline -Encoding ascii main/device_key.txt 'ouk_v1_YOUR_KEY'
 
 Add `main/device_key.txt` to `.gitignore` so the key stays out of your repository.
 
-Now continue with [ESP-IDF](#4a-esp-idf) or [Arduino](#4b-arduino).
+Now continue with [ESP-IDF](#4a-esp-idf) or [Arduino with ESP-IDF](#with-esp-idf).
 
 ## 4a. ESP-IDF
 
@@ -241,11 +243,66 @@ Then [check the first log message](#check-the-first-log-message).
 
 ## 4b. Arduino
 
-You can keep writing `setup()` and `loop()` and use your Arduino libraries, but you must build with ESP-IDF, using Espressif's [Arduino as an ESP-IDF component](https://docs.espressif.com/projects/arduino-esp32/en/latest/esp-idf_component.html).
+Choose how you build your sketch:
 
-> **The Arduino IDE is not supported yet.** The library needs settings and a firmware version number that an ESP-IDF build provides. For the same reason, use the functions below, not the `DIYOTA` class in `DIY-OTA.h`, which this kind of build does not include.
+- [In the Arduino IDE](#in-the-arduino-ide): the simplest way. It can't use [encrypted firmware](#encrypt-your-firmware).
+- [With ESP-IDF](#with-esp-idf): keep `setup()` and `loop()`, but build with ESP-IDF. Choose this if you need encryption or menuconfig.
 
-### Add the library
+### In the Arduino IDE
+
+An update from an Arduino sketch has been tested on an ESP32-C3 with Espressif's **esp32** boards package 3.3.11. Use that version or a later 3.x release.
+
+#### Add the library
+
+1. In the Arduino IDE, open **Boards Manager** and install **esp32** by Espressif Systems.
+2. On this library's GitHub page, choose **Code → Download ZIP**, and unzip it.
+3. Copy the `DIY-OTA` folder from inside it to the `libraries` folder of your sketchbook, usually `Documents/Arduino/libraries`. The IDE's **Add .ZIP Library** doesn't work with this download, because the library is in a subfolder.
+4. Restart the IDE.
+
+#### Set up the sketch
+
+Open **File → Examples → DIY-OTA → ArduinoExample** and save it under a new name. It has four files:
+
+| File | What to do |
+|---|---|
+| `secrets.h` | Enter your Wi-Fi details, model name, device key and server certificate. Keep this file out of git. |
+| `version.h` | Set `FW_VERSION`. Start with `1.0.0`, and raise it for every update. |
+| `app_version.c` | Leave it as it is. It puts `FW_VERSION` into the firmware file. |
+| `ArduinoExample.ino` | Add your own code. |
+
+To add OTA to a sketch you already have, copy the first three files into its folder, then copy the OTA parts of the `.ino`. Keep these two:
+
+- **`app_version.c`**: without it, your sketch has no version the library can use, and the device rejects every update.
+- **`verifyRollbackLater()`**: without it, the Arduino core accepts every update before your sketch runs, so a bad one can't be undone.
+
+#### Flash once over USB
+
+1. In the **Tools** menu, choose your board and port.
+2. Set **Partition Scheme** to **Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)**. Any scheme you use must say **with OTA**.
+3. If your board's USB port is wired straight to the chip, as on many ESP32-C3 boards, set **USB CDC On Boot** to **Enabled**. Otherwise you may see no serial output.
+4. Click **Upload**, then open the **Serial Monitor** at 115200 baud.
+
+You should see:
+
+```text
+Hello from version 1.0.0
+Wi-Fi connected
+Update check finished
+```
+
+> **Check the model name carefully.** You see `Update check finished` even if the name is misspelled or nothing has been uploaded yet.
+
+`Update check failed` means the device couldn't reach or trust the server, or the server refused its key. Check the Wi-Fi details, certificate, device key and model name.
+
+The library's own `diy_ota:` information messages, shown later in this guide, don't normally appear in the Arduino IDE. Go by the messages from the sketch instead.
+
+Now [upload an update](#5-upload-an-update).
+
+### With ESP-IDF
+
+This uses Espressif's [Arduino as an ESP-IDF component](https://docs.espressif.com/projects/arduino-esp32/en/latest/esp-idf_component.html). First complete [step 3](#3-prepare-your-project). Use the `diy_ota_…` functions below, not the `DIYOTA` class, which this kind of build does not include.
+
+#### Add the library
 
 Create `main/idf_component.yml`. ESP-IDF downloads both the library and the Arduino core on the next build.
 
@@ -260,7 +317,7 @@ dependencies:
 
 Each Arduino core version works with particular ESP-IDF versions. Version 4.0.0 works with ESP-IDF 5.5. For an older ESP-IDF, choose a matching core version from Espressif's page above.
 
-### Configure the project
+#### Configure the project
 
 Create `sdkconfig.defaults`:
 
@@ -281,7 +338,7 @@ idf_component_register(SRCS "main.cpp"
                        EMBED_TXTFILES "server_cert.pem" "device_key.txt")
 ```
 
-### Write the code
+#### Write the code
 
 This is a complete `main/main.cpp`. Replace the Wi-Fi details and use your exact model name. Capital letters matter.
 
@@ -329,7 +386,7 @@ void loop()
 
 The first check is 60 seconds after you call `diy_ota_periodic_check()`.
 
-### Flash once over USB
+#### Flash once over USB
 
 Set the chip on your board, then build, flash and open the serial log:
 
@@ -343,7 +400,7 @@ idf.py build flash monitor
 
 ## Check the first log message
 
-About a minute after the device joins Wi-Fi, look for this line. The number in brackets is milliseconds since boot, and yours will differ.
+This is for projects built with ESP-IDF. About a minute after the device joins Wi-Fi, look for this line. The number in brackets is milliseconds since boot, and yours will differ.
 
 ```text
 I (64210) diy_ota: No firmware published for MyDevice yet
@@ -353,18 +410,28 @@ The device reached the server, and the server accepted its key. Check the model 
 
 ## 5. Upload an update
 
-1. Set `PROJECT_VER` to `1.0.1`. Change something you can see too, such as an LED pattern.
-2. Run `idf.py build`. Don't flash it. The end of the build output shows the size of your app and how much of the slot is free.
-3. Send `build/my_device.bin` to your iPhone, for example with AirDrop or iCloud Drive. The file is named after your project. Don't use `bootloader.bin` or a merged image.
+1. Raise the version to `1.0.1`. Change something you can see too, such as an LED pattern.
+2. Build the new version, but don't flash it:
+
+   | | Set the version in | Build with | File to upload |
+   |---|---|---|---|
+   | **ESP-IDF** | `PROJECT_VER` in `CMakeLists.txt` | `idf.py build` | `build/my_device.bin`, named after your project |
+   | **Arduino IDE** | `FW_VERSION` in `version.h` | **Sketch → Export Compiled Binary** | The file ending in `.ino.bin`, in the `build` folder inside your sketch folder |
+
+3. Send that file to your iPhone, for example with AirDrop or iCloud Drive. Don't use a bootloader, partitions or merged file.
 4. Open the file in DIY Manager from the share sheet. You can also open your model in the app, tap **Add firmware** and choose the file.
-5. Choose the model if asked, and enter version `1.0.1`. It must match `PROJECT_VER`.
+5. Choose the model if asked, and enter version `1.0.1`. It must match the version you built.
 6. Add a release note if you want one, then tap **Upload firmware**.
 
 > **The upload is live immediately.** Devices can install it at their next check. An uploaded version can't be edited, replaced or deleted.
 
 ## 6. Check that it worked
 
-Restart the device to avoid waiting for the next scheduled check, and watch the log with `idf.py monitor`:
+Restart the device to avoid waiting for the next scheduled check, and watch its serial output.
+
+In the Arduino IDE, the update has worked when the Serial Monitor shows `Hello from version 1.0.1`.
+
+With ESP-IDF, run `idf.py monitor`:
 
 ```text
 I (64180) diy_ota: Running 1.0.0, server has 1.0.1
@@ -380,7 +447,7 @@ The app shows which versions you have uploaded. It does not show which version e
 
 ## Every later release
 
-1. Raise `PROJECT_VER`.
+1. Raise the version: `PROJECT_VER`, or `FW_VERSION` in the Arduino IDE.
 2. Build, and test on a device you can reach over USB.
 3. Upload the `.bin` with the same version number.
 
@@ -411,7 +478,7 @@ Call `diy_ota_check(NULL)`, for example when a button is pressed. It waits until
 
 ### Options in menuconfig
 
-These are in `idf.py menuconfig`, under **DIY-OTA**:
+The Arduino IDE has no menuconfig, so sketches built there use the defaults below. These are in `idf.py menuconfig`, under **DIY-OTA**:
 
 | Option | Default | What it sets |
 |---|---|---|
@@ -422,6 +489,8 @@ These are in `idf.py menuconfig`, under **DIY-OTA**:
 | `DIY_OTA_TASK_PRIORITY` | 5 | FreeRTOS priority of the checking task |
 
 ## Encrypt your firmware
+
+This needs a project built with ESP-IDF. It isn't supported in the Arduino IDE.
 
 Uploads and downloads already travel over HTTPS. Encryption also stops anyone who obtains the uploaded file, including the server, from reading it. You encrypt each build on your computer, and the device decrypts it as it installs.
 
@@ -471,9 +540,9 @@ Upload the `_secure.bin` file. The app should show its type as **Encrypted image
 
 ## Recover from a bad update
 
-With `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` on, a new version is on trial until `diy_ota_setup()` confirms it. If it crashes or restarts before then, the device returns to the previous version.
+With `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` on, or `verifyRollbackLater()` in an Arduino IDE sketch, a new version is on trial until `diy_ota_setup()` confirms it. If it crashes or restarts before then, the device returns to the previous version.
 
-By default, reaching `diy_ota_setup()` is enough to pass. To test more, define this function in your project and return `false` to go back. In an Arduino `.cpp` file, put `extern "C"` in front of it.
+By default, reaching `diy_ota_setup()` is enough to pass. To test more, define this function in your project and return `false` to go back. In an Arduino `.ino` or `.cpp` file, put `extern "C"` in front of it.
 
 ```c
 bool diy_ota_diagnose(void)
@@ -521,8 +590,8 @@ diy_ota_periodic_check(6 * 3600 + esp_random() % 3600, NULL);
 | Message | What to do |
 |---|---|
 | a model with this name already exists | You or another user has that name. Choose a different one. |
-| this version already exists | Raise `PROJECT_VER`, rebuild and upload again. |
-| This file is not an ESP firmware image | Choose the app `.bin` from `build/`, not an `.elf` or `.zip`. |
+| this version already exists | Raise `PROJECT_VER`, or `FW_VERSION` in the Arduino IDE, then rebuild and upload again. |
+| This file is not an ESP firmware image | Choose the app file from [step 5](#5-upload-an-update), not an `.elf` or `.zip`. |
 | … expects encrypted firmware | [Encrypt the build](#encrypt-your-firmware) first, or use a model without encryption. |
 | The file is not a PEM public key | You probably chose the private key. Import `ota_rsa_public.pem`. |
 
@@ -530,8 +599,8 @@ diy_ota_periodic_check(6 * 3600 + esp_random() % 3600, NULL);
 
 | Problem | What to do |
 |---|---|
-| `CONFIG_DIY_OTA_…` undeclared | You are building in the Arduino IDE. Build with ESP-IDF, as in the [Arduino section](#4b-arduino). |
-| Undefined reference to `DIYOTA::…` | Use the `diy_ota_…` functions instead of the `DIYOTA` class. |
+| `CONFIG_DIY_OTA_…` undeclared in the Arduino IDE | You have an older copy of the library. [Install it again](#in-the-arduino-ide). |
+| Undefined reference to `DIYOTA::…` in an ESP-IDF build | Use the `diy_ota_…` functions instead of the `DIYOTA` class. |
 | The app is too big for its partition | Make both OTA slots larger, or make the app smaller. |
 
 ### In the device log
@@ -543,7 +612,7 @@ diy_ota_periodic_check(6 * 3600 + esp_random() % 3600, NULL);
 | Version check: HTTP 403 | The key belongs to a different model. Check `model_name`. |
 | Version check: HTTP 429 | Too many requests for this model. The device tries again at its next check. |
 | No firmware published for … | If you have uploaded firmware, the model name in your code is misspelled. |
-| Downloaded image version … is not newer | The version you typed in the app doesn't match `PROJECT_VER` in the file. Raise both and upload again. |
+| Downloaded image version … is not newer | The version you typed in the app doesn't match the one in the file. Raise both and upload again. In the Arduino IDE, also check that `app_version.c` is in your sketch folder. |
 | secret_pem needs CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y | Turn that option on and flash over USB. |
 | Cannot start decryption | The embedded private key is not a valid RSA-3072 PEM file. |
 | esp_https_ota_begin failed, or Download failed | Check that the app fits in the OTA slot and that Wi-Fi is stable. For encrypted models, check that you encrypted with the matching public key. |

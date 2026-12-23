@@ -9,6 +9,7 @@
 
 #include "diy_ota.h"
 #include "sdkconfig.h"
+#include "diy_ota_defaults.h"
 
 #include "cJSON.h"
 #include "esp_app_format.h"
