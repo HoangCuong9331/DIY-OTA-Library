@@ -102,6 +102,7 @@ typedef struct {
     const char *secret_pem;   // NULL for plain firmware
     void (*update_done_cb)(void); // NULL restarts the device after an update
     void (*update_failed_cb)(esp_err_t err); // optional: undo what before_update did
+    uint32_t rollback_retry_sec; // wait before retrying a rolled-back version; 0 means one day
 } ota_setup_config_t;
 
 esp_err_t diy_ota_setup(const ota_setup_config_t *config);
@@ -120,6 +121,7 @@ Things that are easy to get wrong:
 - In an Arduino IDE sketch, `#include <diy_ota.h>` gives you these C functions.
 - `before_update` skips the update for now if it returns anything except `ESP_OK`.
 - `diy_ota_diagnose()` runs inside `diy_ota_setup()`. Returning `false` restores the previous version and restarts.
+- A rolled-back version is skipped for `rollback_retry_sec`, counted from the last start. Checks still return `ESP_OK`. A newer version is installed without waiting. In the `DIYOTA` class, call `setRollbackRetry(seconds)` before `setup()`.
 - If you set `update_done_cb`, your code must restart the device.
 - In C++, `diy_ota_diagnose()` needs `extern "C"`. The `DIYOTA` class is not compiled in an ESP-IDF build.
 

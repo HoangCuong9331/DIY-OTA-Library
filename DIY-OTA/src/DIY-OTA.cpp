@@ -10,7 +10,7 @@
 #include "diy_ota.h"
 
 DIYOTA::DIYOTA()
-    : _isSetup(false)
+    : _isSetup(false), _rollbackRetry(0)
 {
 }
 
@@ -34,10 +34,17 @@ bool DIYOTA::setup(const String &apiKey,
     config.cloud_pem = serverPem.length() > 0 ? serverPem.c_str() : nullptr;
     config.secret_pem = secretPem.length() > 0 ? secretPem.c_str() : nullptr;
 
+    config.rollback_retry_sec = _rollbackRetry;
+
     // diy_ota_setup copies every string, so the Strings may go out of scope.
     esp_err_t err = diy_ota_setup(&config);
     _isSetup = (err == ESP_OK);
     return _isSetup;
+}
+
+void DIYOTA::setRollbackRetry(uint32_t seconds)
+{
+    _rollbackRetry = seconds;
 }
 
 bool DIYOTA::periodicCheck(uint32_t interval)
