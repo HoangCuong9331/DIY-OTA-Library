@@ -24,7 +24,7 @@ Look in the project first, and ask the user only for what you can't find:
 
 1. **Model name.** It must match the app exactly, including capitals.
 2. **The device key**, starting with `ouk_v1_`. ESP-IDF projects keep it in `main/device_key.txt`, on one line with no line break at the end. Arduino IDE sketches keep it in `secrets.h` and don't use that file.
-3. **Encrypted model or not.** Assume not, unless the user says so.
+3. **Encrypted model or not.** Assume not, unless the user says so. If it is, also read "Encrypt your firmware" in the README before you edit: it has the key commands and the order of the steps.
 4. **Devices already in use.** If there are any, a changed partition table or bootloader setting can't reach them by OTA. Tell the user before you change either.
 5. **Library 0.0.2 or earlier already in use.** Version 0.0.3 moved to a new server with a different certificate. Follow "Move from 0.0.2 to 0.0.3" in the README.
 
@@ -32,7 +32,7 @@ No server certificate file is needed: leave `cloud_pem` as `NULL` to use the bui
 
 ## Rules
 
-- Don't print, log or commit `device_key.txt` or `ota_rsa_private.pem`. Check that both are in `.gitignore`. Check a key file's format without showing its contents.
+- Don't print, log or commit `device_key.txt` or `ota_rsa_private.pem`. Check that both are in `.gitignore`, and `build/` too, because the built files contain the keys. Check a key file's format without showing its contents.
 - Ask before you flash or erase a board. Erasing flash also removes saved settings.
 - Never enable flash encryption or secure boot, or run `espefuse.py`, unless the user explicitly asks. These permanently change the chip.
 - Never advise **Regenerate device key** as a routine fix. It cuts off every device already in use until each is reflashed over USB.
@@ -84,12 +84,12 @@ For projects built with ESP-IDF:
 1. **Top-level `CMakeLists.txt`**: `set(PROJECT_VER "1.0.0")` before `project()`. If the project already has a version, keep it, in the form `MAJOR.MINOR.PATCH` with no `v`. `CONFIG_APP_PROJECT_VER_FROM_CONFIG` must be off, because it overrides `PROJECT_VER`.
 2. **Partition table**: an `otadata` partition and two app slots, `ota_0` and `ota_1`, of equal size. Each must be larger than the built app, with room to grow. App slot offsets must be multiples of `0x10000`.
 3. **`sdkconfig.defaults`**: the README options for the project type. If `sdkconfig` already exists, these defaults don't replace its values, so change them there too.
-4. **`main/idf_component.yml`**: the `diy_ota` git dependency, with `path: DIY-OTA` and `version: "0.0.3"`. For a local copy, use only `path`, relative to this file, and name the entry exactly like the folder: `DIY-OTA:`, not `diy_ota:`. Otherwise the build stops with `Failed to resolve component 'diy_ota'`. Leave `REQUIRES` out of `main/CMakeLists.txt`, so that `main` finds the library by itself.
+4. **`main/idf_component.yml`**: the `diy_ota` git dependency, with `path: DIY-OTA` and `version: "0.0.4"`. For a local copy, use only `path`, relative to this file, and name the entry exactly like the folder: `DIY-OTA:`, not `diy_ota:`. Otherwise the build stops with `Failed to resolve component 'diy_ota'`. Leave `REQUIRES` out of `main/CMakeLists.txt`, so that `main` finds the library by itself.
 5. **`main/CMakeLists.txt`**: add `device_key.txt` to `EMBED_TXTFILES`.
 6. **Application code**: call `diy_ota_setup()` once on every boot, after trying Wi-Fi with a time limit. It confirms a new update, so an update confirmed before Wi-Fi works can only be fixed over USB. If your code carries on without Wi-Fi, make `diy_ota_diagnose()` return `false` when it isn't connected. Call `diy_ota_periodic_check()` last.
 7. **Arduino code only**: define `extern "C" bool verifyRollbackLater() { return true; }`.
 
-For an encrypted model, also embed `ota_rsa_private.pem`, set `.secret_pem`, and set `CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y`.
+For an encrypted model, also embed `main/ota_rsa_private.pem`, set `.secret_pem`, and set `CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y`. The build fails until the user has created the key pair. Put `ota_rsa_private.pem` in `.gitignore` without a folder, so that it covers every copy. Never run `openssl genrsa` if the file already exists, because that replaces the key without asking.
 
 ## API
 
@@ -164,13 +164,16 @@ For any other message, use the troubleshooting tables in the README.
 ## Prepare a release
 
 1. Raise `PROJECT_VER` and run `idf.py build`.
-2. For an encrypted model, encrypt the file:
+2. For an encrypted model, encrypt the file and check it, in an ESP-IDF terminal. It must print `MATCH`:
 
    ```bash
    python managed_components/espressif__esp_encrypted_img/tools/esp_enc_img_gen.py encrypt build/PROJECT.bin ota_rsa_public.pem PROJECT_VERSION_secure.bin
+   python managed_components/espressif__esp_encrypted_img/tools/esp_enc_img_gen.py decrypt PROJECT_VERSION_secure.bin main/ota_rsa_private.pem build/check.bin && cmp build/PROJECT.bin build/check.bin && echo MATCH
    ```
 
-3. Tell the user the full path of the file to upload, the exact version to enter, and the model to choose. Use the app file, `build/<project>.bin`, never `bootloader.bin` or a merged image.
+   Give the user only the `_secure.bin` file. The unencrypted `.bin` and `.elf` contain the private key, so they must never be uploaded or shared, not even to a test model.
+
+3. Tell the user the full path of the file to upload, the exact version to enter, and the model to choose. For a model without encryption, use the app file, `build/<project>.bin`, never `bootloader.bin` or a merged image.
 4. Remind them that the upload is live immediately for every device of that model.
 
 ## Done when

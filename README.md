@@ -34,6 +34,7 @@ First read and follow this guide:
 https://raw.githubusercontent.com/HoangCuong9331/DIY-OTA-Library/main/AGENTS.md
 My model name is: MyDevice
 My device key is saved in main/device_key.txt (secrets.h for an Arduino IDE sketch).
+Encrypted model: no
 Ask me before you flash a board.
 ```
 
@@ -60,7 +61,7 @@ You don't need a server certificate file. Your device checks the server with the
 1. Open the **Profile** tab and tap **Sign in**. The **Manage** tab appears once you are signed in.
 2. Open **Manage** and tap **Add model**.
 3. Enter a name of 2–32 letters, digits, `_` or `-`. Names are unique across all DIY Manager users, so a common name may be taken.
-4. Choose your chip. Leave **Encrypted firmware** off for your first update. It can't be switched on later for the same model, so [read about encryption](#encrypt-your-firmware) before you ship a product.
+4. Choose your chip. Leave **Encrypted firmware** off, unless you want encryption. It can't be switched on later for the same model, so if this product needs it, [create a key pair](#encrypt-your-firmware) now and turn it on.
 5. Tap **Create model**, then copy the **device key**. It starts with `ouk_v1_`.
 
 > **Save the device key now.** It is shown only once. If you lose it you must generate a new one, and devices using the old key stop receiving updates.
@@ -131,7 +132,7 @@ In Windows PowerShell:
 Set-Content -NoNewline -Encoding ascii main/device_key.txt 'ouk_v1_YOUR_KEY'
 ```
 
-Add `main/device_key.txt` to `.gitignore` so the key stays out of your repository. Add `sdkconfig` too if you set your Wi-Fi password in menuconfig, because it is saved there.
+Add `main/device_key.txt` and `build/` to `.gitignore` so the key stays out of your repository. Your builds contain it too. Add `sdkconfig` too if you set your Wi-Fi password in menuconfig, because it is saved there.
 
 Now continue with [ESP-IDF](#4a-esp-idf) or [Arduino with ESP-IDF](#with-esp-idf).
 
@@ -146,7 +147,7 @@ dependencies:
   diy_ota:
     git: https://github.com/HoangCuong9331/DIY-OTA-Library.git
     path: DIY-OTA
-    version: "0.0.3"
+    version: "0.0.4"
   # Wi-Fi helper for this example. Leave it out if you have your own Wi-Fi code.
   protocol_examples_common:
     path: ${IDF_PATH}/examples/common_components/protocol_examples_common
@@ -311,7 +312,7 @@ dependencies:
   diy_ota:
     git: https://github.com/HoangCuong9331/DIY-OTA-Library.git
     path: DIY-OTA
-    version: "0.0.3"
+    version: "0.0.4"
 ```
 
 Each Arduino core version works with particular ESP-IDF versions. Version 4.0.0 works with ESP-IDF 5.5. For an older ESP-IDF, choose a matching core version from Espressif's page above.
@@ -420,7 +421,9 @@ The device reached the server, and the server accepted its key and model name. I
    | **ESP-IDF** | `PROJECT_VER` in `CMakeLists.txt` | `idf.py build` | `build/my_device.bin`, named after your project |
    | **Arduino IDE** | `FW_VERSION` in `version.h` | **Sketch → Export Compiled Binary** | The file ending in `.ino.bin`, in the `build` folder inside your sketch folder |
 
-3. Send that file to your iPhone, for example with AirDrop or iCloud Drive. Don't use a bootloader, partitions or merged file.
+   **For an encrypted model, don't use that file**, because it contains your private key. [Encrypt it](#encrypt-each-build-before-uploading) and use only the `_secure.bin` file.
+
+3. Send the file to your iPhone, for example with AirDrop or iCloud Drive. Don't use a bootloader, partitions or merged file.
 4. Open the file in DIY Manager from the share sheet. You can also open your model in the app, tap **Add firmware** and choose the file.
 5. Choose the model if asked, and check that the version is `1.0.1`. It must match the version you built.
 6. Add a release note if you want one, then tap **Upload firmware**.
@@ -451,7 +454,7 @@ The app shows which versions you have uploaded. It does not show which version e
 
 1. Raise the version: `PROJECT_VER`, or `FW_VERSION` in the Arduino IDE.
 2. Build, and test on a device you can reach over USB.
-3. Upload the `.bin` with the same version number.
+3. Upload the `.bin` with the same version number. For an encrypted model, [encrypt it first](#encrypt-each-build-before-uploading) and upload only the `_secure.bin` file.
 
 Use plain versions such as `1.4.0`. Uploads accept suffixes like `1.4.0-beta`, but devices ignore the suffix, so a device on `1.4.0-beta` will not update to `1.4.0`.
 
@@ -509,6 +512,8 @@ Use `1` to try again at every check. The wait is counted from the last start, so
 
 Call `diy_ota_check(NULL)`, for example when a button is pressed. It waits until the check, and any update, has finished. If a scheduled check is already running, it returns `ESP_ERR_NOT_FINISHED` at once (`ota.check()` returns `false`). Call `diy_ota_stop_periodic_check()` to stop scheduled checks.
 
+In ESP-IDF, call it from a task with a stack of at least 8192 bytes. The default stack of `app_main()` is too small for a download.
+
 ### Options in menuconfig
 
 The Arduino IDE has no menuconfig, so sketches built there use the defaults below. These are in `idf.py menuconfig`, under **DIY-OTA**:
@@ -542,29 +547,39 @@ This needs a project built with ESP-IDF. It isn't supported in the Arduino IDE.
 
 Uploads and downloads already travel over HTTPS. Encryption also stops anyone who obtains the uploaded file, including the server, from reading it. You encrypt each build on your computer, and the device decrypts it as it installs.
 
+Encryption hides your firmware, but it doesn't prove who made it: anyone with the public key can encrypt a file. To accept only updates you made, also look at ESP-IDF's signed app images.
+
+Do these steps in order. You need the key pair before you create the model, and the private key before you build.
+
 ### Create a key pair
 
+First add the lines `ota_rsa_private.pem` and `build/` to your `.gitignore`. Then run these from your project folder, **once only**. Running the first command again replaces the key without asking.
+
 ```bash
-openssl genrsa -out ota_rsa_private.pem 3072
+openssl genrsa -out main/ota_rsa_private.pem 3072
 ```
 
 ```bash
-openssl rsa -in ota_rsa_private.pem -pubout -out ota_rsa_public.pem
+openssl rsa -in main/ota_rsa_private.pem -pubout -out ota_rsa_public.pem
 ```
 
-> **Back up the private key and keep it secret.** Devices can only install updates encrypted for the key they already contain. If you lose the pair, you must update them over USB. Never upload or share `ota_rsa_private.pem`.
+> **Back up the private key and keep it secret.** Devices can only install updates encrypted for the key they already contain. If you lose it, you must update them over USB.
+>
+> Your normal build in `build/` contains this key too, as readable text. Never upload or share `ota_rsa_private.pem`, or the unencrypted `.bin` or `.elf` of this product. If you make a separate model for testing, turn encryption on for that one as well.
 
 ### Create an encrypted model
 
-Add a new model with **Encrypted firmware** on, and import `ota_rsa_public.pem`. Use the new model's name and device key in your firmware.
+Send `ota_rsa_public.pem` to your iPhone, for example with AirDrop, and save it in Files. Add a new model with **Encrypted firmware** on, and import that file. Use the new model's name and device key in your firmware.
 
 ### Add the private key to your firmware
 
-Copy `ota_rsa_private.pem` into `main/`, add it to `.gitignore` and to `EMBED_TXTFILES`, and add this to `sdkconfig.defaults`:
+Add `ota_rsa_private.pem` to `EMBED_TXTFILES`, and add this to `sdkconfig.defaults`:
 
 ```ini
 CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y
 ```
+
+If your project already has an `sdkconfig` file, turn the option on in `idf.py menuconfig` too, because the defaults don't replace its values.
 
 Declare the key next to the device key:
 
@@ -584,7 +599,15 @@ Flash the first build over USB as normal, without encrypting it. For each update
 python managed_components/espressif__esp_encrypted_img/tools/esp_enc_img_gen.py encrypt build/my_device.bin ota_rsa_public.pem my_device_1.0.1_secure.bin
 ```
 
-Upload the `_secure.bin` file. The app should show its type as **Encrypted image**.
+Uploads can't be replaced, so check the file first. Decrypt it with the key your devices have, and compare it with your build. On macOS or Linux, this should print `MATCH`:
+
+```bash
+python managed_components/espressif__esp_encrypted_img/tools/esp_enc_img_gen.py decrypt my_device_1.0.1_secure.bin main/ota_rsa_private.pem build/check.bin && cmp build/my_device.bin build/check.bin && echo MATCH
+```
+
+On Windows, run the same `decrypt` command up to `build/check.bin`. Then run `fc.exe /b build\my_device.bin build\check.bin`, which should find no differences.
+
+Upload the `_secure.bin` file. The app should show its type as **Encrypted image**. It can't read the version inside an encrypted file, so type exactly the version you built.
 
 ## Recover from a bad update
 
@@ -605,7 +628,7 @@ bool diy_ota_diagnose(void)
 
 It runs inside `diy_ota_setup()`, so anything it tests must already be started.
 
-After going back, the device will try the same bad version again at its next check. To stop that, fix the problem and upload a **higher** version. Devices never install a lower one, so to return to old code, rebuild it with a new, higher number.
+After going back, the device [waits a day](#retry-a-version-that-was-undone) before it tries the same version again. To stop that, fix the problem and upload a **higher** version. Devices never install a lower one, so to return to old code, rebuild it with a new, higher number.
 
 ## Keys and certificates
 
@@ -671,7 +694,11 @@ diy_ota_periodic_check(6 * 3600 + esp_random() % 3600, NULL);
 | Downloaded image version … is not newer | The version you typed in the app doesn't match the one in the file. Raise both and upload again. In the Arduino IDE, also check that `app_version.c` is in your sketch folder. |
 | Version … was rolled back | That version failed its trial on this device. Upload a fixed, higher version, or wait for the next try. |
 | secret_pem needs CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y | Turn that option on and flash over USB. |
-| Cannot start decryption | The embedded private key is not a valid RSA-3072 PEM file. |
+| secret_pem is not a valid RSA-3072 private key | The embedded file is damaged, or is not the private key. Embed `ota_rsa_private.pem` with `EMBED_TXTFILES`. If the file is right, the app may have too little free memory. |
+| The file is not an app image, or Cannot read the new app | The uploaded file is not a normal build. If it is encrypted, set `.secret_pem`. |
+| Magic Verification failed | This device expects an encrypted file, but the uploaded one isn't encrypted. |
+| mbedtls_pk_decrypt returned … | The file was encrypted with a public key that doesn't match this device's private key. |
+| Cannot start decryption: out of memory | The app has too little free memory for the update. |
 | esp_https_ota_begin failed, or Download failed | Check that the app fits in the OTA slot and that Wi-Fi is stable. For encrypted models, check that you encrypted with the matching public key. |
 
 ### Test the key from your computer
