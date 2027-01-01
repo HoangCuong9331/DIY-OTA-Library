@@ -33,7 +33,7 @@ Add DIY-OTA over-the-air updates to this ESP32 project.
 First read and follow this guide:
 https://raw.githubusercontent.com/HoangCuong9331/DIY-OTA-Library/main/AGENTS.md
 My model name is: MyDevice
-My device key and server certificate are saved in main/device_key.txt and main/server_cert.pem.
+My device key is saved in main/device_key.txt (secrets.h for an Arduino IDE sketch).
 Ask me before you flash a board.
 ```
 
@@ -52,7 +52,8 @@ Every device of a model gets the same newest version. You can't target one devic
 - An ESP32-family board with Wi-Fi and at least 4 MB of flash.
 - One of these to build with: ESP-IDF 5.1 or a later 5.x release, or the Arduino IDE.
 - The DIY Manager app on your iPhone, and an Apple or Google account to sign in with.
-- The DIY Manager server certificate, a `.pem` file. Your device uses it to confirm it is talking to the real server. If you don't have it, open **Profile** in the app, tap **Join the Chat** and ask us for it.
+
+You don't need a server certificate file. Your device checks the server with the public certificates built into ESP-IDF and the Arduino core.
 
 ## 2. Create a model in the app
 
@@ -79,7 +80,6 @@ my_device/
     ├── CMakeLists.txt
     ├── idf_component.yml
     ├── main.c              (main.cpp for Arduino code)
-    ├── server_cert.pem
     └── device_key.txt
 ```
 
@@ -115,9 +115,9 @@ This uses almost all of the flash. If you also need SPIFFS or LittleFS storage, 
 
 > **Decide this before you ship.** The partition table and bootloader can only be changed over USB, not by an update from DIY Manager.
 
-### Add the key and certificate
+### Add the device key
 
-Save the server certificate as `main/server_cert.pem`. Save your device key without a line break at the end.
+Save your device key without a line break at the end.
 
 On macOS or Linux:
 
@@ -131,7 +131,7 @@ In Windows PowerShell:
 Set-Content -NoNewline -Encoding ascii main/device_key.txt 'ouk_v1_YOUR_KEY'
 ```
 
-Add `main/device_key.txt` to `.gitignore` so the key stays out of your repository.
+Add `main/device_key.txt` to `.gitignore` so the key stays out of your repository. Add `sdkconfig` too if you set your Wi-Fi password in menuconfig, because it is saved there.
 
 Now continue with [ESP-IDF](#4a-esp-idf) or [Arduino with ESP-IDF](#with-esp-idf).
 
@@ -146,7 +146,7 @@ dependencies:
   diy_ota:
     git: https://github.com/HoangCuong9331/DIY-OTA-Library.git
     path: DIY-OTA
-    version: "0.0.2"
+    version: "0.0.3"
   # Wi-Fi helper for this example. Leave it out if you have your own Wi-Fi code.
   protocol_examples_common:
     path: ${IDF_PATH}/examples/common_components/protocol_examples_common
@@ -167,12 +167,12 @@ The last line lets the device return to the old version if [an update is broken]
 
 If your project already has an `sdkconfig` file, these defaults won't replace its values. Change them in `idf.py menuconfig` instead. Press `/` there to search for an option by name, without the `CONFIG_` prefix.
 
-Embed the key and certificate in `main/CMakeLists.txt`:
+Embed the key in `main/CMakeLists.txt`:
 
 ```cmake
 idf_component_register(SRCS "main.c"
                        INCLUDE_DIRS "."
-                       EMBED_TXTFILES "server_cert.pem" "device_key.txt")
+                       EMBED_TXTFILES "device_key.txt")
 ```
 
 ### Write the code
@@ -190,8 +190,7 @@ This is a complete `main/main.c`. Replace `MyDevice` with your exact model name.
 #include "protocol_examples_common.h"
 
 // ESP-IDF names embedded files _binary_<file name>_start.
-extern const char server_cert[] asm("_binary_server_cert_pem_start");
-extern const char device_key[]  asm("_binary_device_key_txt_start");
+extern const char device_key[] asm("_binary_device_key_txt_start");
 
 void app_main(void)
 {
@@ -204,13 +203,13 @@ void app_main(void)
     const ota_setup_config_t config = {
         .api_key    = device_key,
         .model_name = "MyDevice",
-        .cloud_pem  = server_cert,
     };
-    // Call this on every boot. It also confirms a newly installed update.
-    ESP_ERROR_CHECK(diy_ota_setup(&config));
-
-    // Joins the Wi-Fi network you set in menuconfig.
+    // Joins the Wi-Fi network you set in menuconfig. If it can't, the device
+    // restarts, which undoes an update that has not been confirmed yet.
     ESP_ERROR_CHECK(example_connect());
+
+    // Call this on every boot, after Wi-Fi. It confirms a new update.
+    ESP_ERROR_CHECK(diy_ota_setup(&config));
 
     // Check every 5 minutes while testing. Use hours in a real product.
     ESP_ERROR_CHECK(diy_ota_periodic_check(5 * 60, NULL));
@@ -265,7 +264,7 @@ Open **File → Examples → DIY-OTA → ArduinoExample** and save it under a ne
 
 | File | What to do |
 |---|---|
-| `secrets.h` | Enter your Wi-Fi details, model name, device key and server certificate. Keep this file out of git. |
+| `secrets.h` | Enter your Wi-Fi details, model name and device key. Keep this file out of git. |
 | `version.h` | Set `FW_VERSION`. Start with `1.0.0`, and raise it for every update. |
 | `app_version.c` | Leave it as it is. It puts `FW_VERSION` into the firmware file. |
 | `ArduinoExample.ino` | Add your own code. |
@@ -290,11 +289,11 @@ Wi-Fi connected
 Update check finished
 ```
 
-> **Check the model name carefully.** You see `Update check finished` even if the name is misspelled or nothing has been uploaded yet.
+`Update check finished` also appears when nothing has been uploaded yet.
 
-`Update check failed` means the device couldn't reach or trust the server, or the server refused its key. Check the Wi-Fi details, certificate, device key and model name.
+`Update check failed` means the device couldn't reach the server, the server refused its key or model name, or a downloaded update was rejected. The line above it, starting with `E` and containing `diy_ota:`, gives the reason. Look it up under [In the device log](#in-the-device-log).
 
-The library's own `diy_ota:` information messages, shown later in this guide, don't normally appear in the Arduino IDE. Go by the messages from the sketch instead.
+Only the library's error messages appear in the Arduino IDE. The boards package leaves out its information messages, shown later in this guide.
 
 Now [upload an update](#5-upload-an-update).
 
@@ -312,7 +311,7 @@ dependencies:
   diy_ota:
     git: https://github.com/HoangCuong9331/DIY-OTA-Library.git
     path: DIY-OTA
-    version: "0.0.2"
+    version: "0.0.3"
 ```
 
 Each Arduino core version works with particular ESP-IDF versions. Version 4.0.0 works with ESP-IDF 5.5. For an older ESP-IDF, choose a matching core version from Espressif's page above.
@@ -330,12 +329,12 @@ CONFIG_AUTOSTART_ARDUINO=y
 CONFIG_FREERTOS_HZ=1000
 ```
 
-Embed the key and certificate in `main/CMakeLists.txt`:
+Embed the key in `main/CMakeLists.txt`:
 
 ```cmake
 idf_component_register(SRCS "main.cpp"
                        INCLUDE_DIRS "."
-                       EMBED_TXTFILES "server_cert.pem" "device_key.txt")
+                       EMBED_TXTFILES "device_key.txt")
 ```
 
 #### Write the code
@@ -349,29 +348,32 @@ This is a complete `main/main.cpp`. Replace the Wi-Fi details and use your exact
 #include "esp_app_desc.h"
 
 // ESP-IDF names embedded files _binary_<file name>_start.
-extern const char server_cert[] asm("_binary_server_cert_pem_start");
-extern const char device_key[]  asm("_binary_device_key_txt_start");
+extern const char device_key[] asm("_binary_device_key_txt_start");
 
 // Lets diy_ota_setup() decide whether a new update works. Without this,
 // the Arduino core accepts every update before setup() runs.
 extern "C" bool verifyRollbackLater() { return true; }
+
+// Runs inside diy_ota_setup() on the first start after an update. Returning
+// false goes back to the previous version.
+extern "C" bool diy_ota_diagnose(void) { return WiFi.status() == WL_CONNECTED; }
 
 void setup()
 {
     Serial.begin(115200);
     Serial.printf("Hello from version %s\n", esp_app_get_description()->version);
 
+    // Wait up to 30 seconds. Don't wait forever, or a bad update is never undone.
+    WiFi.begin("YOUR_WIFI_NAME", "YOUR_WIFI_PASSWORD");
+    for (int i = 0; i < 60 && WiFi.status() != WL_CONNECTED; i++) {
+        delay(500);
+    }
+
     ota_setup_config_t config = {};
     config.api_key    = device_key;
     config.model_name = "MyDevice";
-    config.cloud_pem  = server_cert;
-    // Call this on every boot. It also confirms a newly installed update.
+    // Call this on every boot, after trying Wi-Fi. It confirms a new update.
     ESP_ERROR_CHECK(diy_ota_setup(&config));
-
-    WiFi.begin("YOUR_WIFI_NAME", "YOUR_WIFI_PASSWORD");
-    while (WiFi.status() != WL_CONNECTED) {
-        delay(500);
-    }
 
     // Check every 5 minutes while testing. Use hours in a real product.
     ESP_ERROR_CHECK(diy_ota_periodic_check(5 * 60, NULL));
@@ -406,7 +408,7 @@ This is for projects built with ESP-IDF. About a minute after the device joins W
 I (64210) diy_ota: No firmware published for MyDevice yet
 ```
 
-The device reached the server, and the server accepted its key. Check the model name in that line carefully, because a misspelled name gives the same message. If you see an error instead, go to [Troubleshooting](#troubleshooting).
+The device reached the server, and the server accepted its key and model name. If you see an error instead, go to [Troubleshooting](#troubleshooting).
 
 ## 5. Upload an update
 
@@ -420,7 +422,7 @@ The device reached the server, and the server accepted its key. Check the model 
 
 3. Send that file to your iPhone, for example with AirDrop or iCloud Drive. Don't use a bootloader, partitions or merged file.
 4. Open the file in DIY Manager from the share sheet. You can also open your model in the app, tap **Add firmware** and choose the file.
-5. Choose the model if asked, and enter version `1.0.1`. It must match the version you built.
+5. Choose the model if asked, and check that the version is `1.0.1`. It must match the version you built.
 6. Add a release note if you want one, then tap **Upload firmware**.
 
 > **The upload is live immediately.** Devices can install it at their next check. An uploaded version can't be edited, replaced or deleted.
@@ -472,9 +474,24 @@ static esp_err_t before_update(void)
 diy_ota_periodic_check(6 * 3600, before_update);
 ```
 
+If the download or installation then fails, the device does not restart. It keeps running the current version and tries again at the next check. To undo what `before_update` did, such as switching the motor back on, set `.update_failed_cb` in your config to a function like this:
+
+```c
+static void update_failed(esp_err_t err)
+{
+    motor_start();
+}
+```
+
+To restart at a time you choose, set `.update_done_cb`. Your code must then call `esp_restart()` itself. The library makes no more checks until it does.
+
+The Arduino `DIYOTA` class doesn't have these options. If you need them, add `#include <diy_ota.h>` to your sketch and use the `diy_ota_…` functions instead of the class.
+
+These functions run in the library's own task during scheduled checks, not in `loop()` or `app_main()`. Protect any data they share with the rest of your code. Keep `before_update` short, because the download must start within 15 minutes.
+
 ### Check when you choose
 
-Call `diy_ota_check(NULL)`, for example when a button is pressed. It waits until the check, and any update, has finished. Call `diy_ota_stop_periodic_check()` to stop scheduled checks.
+Call `diy_ota_check(NULL)`, for example when a button is pressed. It waits until the check, and any update, has finished. If a scheduled check is already running, it returns `ESP_ERR_NOT_FINISHED` at once (`ota.check()` returns `false`). Call `diy_ota_stop_periodic_check()` to stop scheduled checks.
 
 ### Options in menuconfig
 
@@ -482,11 +499,25 @@ The Arduino IDE has no menuconfig, so sketches built there use the defaults belo
 
 | Option | Default | What it sets |
 |---|---|---|
-| `DIY_OTA_SERVER_URL` | `https://piruka.ddns.net:8443` | The update server |
+| `DIY_OTA_SERVER_URL` | `https://piruka.ddns.net:9443` | The update server |
 | `DIY_OTA_INITIAL_DELAY_SEC` | 60 | Seconds before the first scheduled check |
 | `DIY_OTA_HTTP_TIMEOUT_MS` | 10000 | Network timeout. Raise it for weak Wi-Fi. |
 | `DIY_OTA_TASK_STACK_SIZE` | 8192 | Stack for the checking task, in bytes |
 | `DIY_OTA_TASK_PRIORITY` | 5 | FreeRTOS priority of the checking task |
+
+### Move from 0.0.2 to 0.0.3
+
+The default server changed from port 8443 to port 9443, and it uses a different certificate. Before you update the library in a project that uses the default address:
+
+1. Create the model in the current DIY Manager app, and put its device key in your firmware.
+2. Remove the old server certificate: leave out `cloud_pem`, or the third argument of `ota.setup()`. If you keep it, update checks fail.
+3. If your project has an `sdkconfig` file, check `CONFIG_DIY_OTA_SERVER_URL` in it. A saved old address is kept. Also check that `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE` is on, as it is by default.
+
+Test on a device you can reach over USB before you release the update.
+
+### Use your own server certificate
+
+If you run your own server with a certificate that is not from a public authority, pass it as `cloud_pem`, or as the third argument of `ota.setup()` in the Arduino IDE. The device then trusts only that certificate.
 
 ## Encrypt your firmware
 
@@ -518,7 +549,7 @@ Copy `ota_rsa_private.pem` into `main/`, add it to `.gitignore` and to `EMBED_TX
 CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y
 ```
 
-Declare the key next to the other two:
+Declare the key next to the device key:
 
 ```c
 extern const char rsa_private[] asm("_binary_ota_rsa_private_pem_start");
@@ -542,6 +573,10 @@ Upload the `_secure.bin` file. The app should show its type as **Encrypted image
 
 With `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` on, or `verifyRollbackLater()` in an Arduino IDE sketch, a new version is on trial until `diy_ota_setup()` confirms it. If it crashes or restarts before then, the device returns to the previous version.
 
+**Connect to Wi-Fi before you call `diy_ota_setup()`**, as the examples do. If you confirm an update first and it then can't join Wi-Fi, the device can only be fixed over USB. An update that starts while your Wi-Fi is down is also undone, and is installed again at a later check.
+
+Give your own Wi-Fi code a time limit. The ESP-IDF helper `example_connect()` used in this guide may wait forever if the network gives the device no address, so replace it before you ship a product.
+
 By default, reaching `diy_ota_setup()` is enough to pass. To test more, define this function in your project and return `false` to go back. In an Arduino `.ino` or `.cpp` file, put `extern "C"` in front of it.
 
 ```c
@@ -562,7 +597,7 @@ After going back, the device will try the same bad version again at its next che
 | Device key | In your firmware. Keep it secret. | Generate a new one in the app. The old key stops working at once. |
 | RSA public key | In the app and on your computer | Create it again from the private key. |
 | RSA private key | In your firmware, with a secure backup | Devices need a USB update to use a new key pair. |
-| Server certificate | In your firmware. It is not secret. | Devices need the new certificate before the server starts using it. |
+| Server certificate | Only in your firmware if you [use your own](#use-your-own-server-certificate). It is not secret. | Devices need the new certificate before the server starts using it. |
 
 > **"Regenerate device key" cuts off every device already in use.** They can't receive the new key over the air, because they need a working key to download anything. Only do this if the key has leaked and you can reach the devices over USB.
 
@@ -607,11 +642,15 @@ diy_ota_periodic_check(6 * 3600 + esp_random() % 3600, NULL);
 
 | Log message | What to do |
 |---|---|
-| Version check failed | The device can't reach or trust the server. Check Wi-Fi and the server certificate. |
+| Version check failed | The device can't reach or trust the server. Check Wi-Fi. If you came from 0.0.2, [remove the old certificate](#move-from-002-to-003). |
+| Without cloud_pem, CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y is needed | Turn that option on and flash over USB. |
+| Download URL request failed | The connection dropped, or the server refused. The device tries again at its next check. |
+| Version check: HTTP 404 | The address is not a DIY Manager server. Check `DIY_OTA_SERVER_URL`. |
 | Version check: HTTP 401 | The device key is wrong or was replaced. Check that the file has no extra spaces or line break. |
 | Version check: HTTP 403 | The key belongs to a different model. Check `model_name`. |
 | Version check: HTTP 429 | Too many requests for this model. The device tries again at its next check. |
-| No firmware published for … | If you have uploaded firmware, the model name in your code is misspelled. |
+| The server has no model named … | The model name in your code is misspelled. Capital letters matter. |
+| No firmware published for … | Nothing has been uploaded to this model yet. |
 | Downloaded image version … is not newer | The version you typed in the app doesn't match the one in the file. Raise both and upload again. In the Arduino IDE, also check that `app_version.c` is in your sketch folder. |
 | secret_pem needs CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y | Turn that option on and flash over USB. |
 | Cannot start decryption | The embedded private key is not a valid RSA-3072 PEM file. |
@@ -622,7 +661,7 @@ diy_ota_periodic_check(6 * 3600 + esp_random() % 3600, NULL);
 On macOS or Linux, this makes the same request as your device and shows the server's full answer:
 
 ```bash
-curl --cacert main/server_cert.pem -H "Authorization: Bearer $(cat main/device_key.txt)" "https://piruka.ddns.net:8443/api/v2/firmware?model=MyDevice"
+curl -H "Authorization: Bearer $(cat main/device_key.txt)" "https://piruka.ddns.net:9443/api/v2/firmware?model=MyDevice"
 ```
 
 ## License

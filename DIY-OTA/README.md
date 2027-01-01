@@ -34,7 +34,7 @@ dependencies:
   diy_ota:
     git: https://github.com/HoangCuong9331/DIY-OTA-Library.git
     path: DIY-OTA
-    version: "0.0.2"   # a tag or commit
+    version: "0.0.3"   # a tag or commit
 ```
 
 For encrypted firmware also set `CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y`.
@@ -50,7 +50,7 @@ const ota_setup_config_t cfg = {
     .server_url = NULL,          // CONFIG_DIY_OTA_SERVER_URL
     .api_key = device_key,       // ouk_v1_...
     .model_name = "Li3001",
-    .cloud_pem = server_cert_pem,
+    .cloud_pem = NULL,             // NULL: trust the esp-idf CA bundle
     .secret_pem = rsa_private_pem, // NULL for plain firmware
     .update_done_cb = NULL,        // NULL: esp_restart() after install
 };
@@ -65,7 +65,7 @@ ESP_ERROR_CHECK(diy_ota_periodic_check(6 * 3600, my_update_prepare_cb));
 ```bash
 openssl genrsa -out ota_rsa_private.pem 3072
 openssl rsa -in ota_rsa_private.pem -pubout -out ota_rsa_public.pem
-python $IDF_PATH/../managed_components/espressif__esp_encrypted_img/tools/esp_enc_img_gen.py \
+python managed_components/espressif__esp_encrypted_img/tools/esp_enc_img_gen.py \
     encrypt build/app.bin ota_rsa_public.pem app_secure.bin
 ```
 
@@ -77,7 +77,7 @@ encryption), upload `app_secure.bin` from the DIY Manager app, and import
 
 | Option | Default |
 |---|---|
-| `DIY_OTA_SERVER_URL` | `https://piruka.ddns.net:8443` |
+| `DIY_OTA_SERVER_URL` | `https://piruka.ddns.net:9443` |
 | `DIY_OTA_INITIAL_DELAY_SEC` | 60 |
 | `DIY_OTA_HTTP_TIMEOUT_MS` | 10000 |
 | `DIY_OTA_TASK_STACK_SIZE` | 8192 |
@@ -85,16 +85,10 @@ encryption), upload `app_secure.bin` from the DIY Manager app, and import
 
 ## Arduino usage
 
-```cpp
-#include <DIY-OTA.h>
-
-DIYOTA ota;
-
-void setup() {
-  ota.setup(deviceKey, modelName, serverPem /*, rsaPrivatePem */);
-  ota.periodicCheck(3600);
-}
-```
+Start from `examples/ArduinoExample`, not from an empty sketch. Updates need its
+`app_version.c` and `verifyRollbackLater()` as well as the `DIYOTA` class. The
+[main guide](https://github.com/HoangCuong9331/DIY-OTA-Library#in-the-arduino-ide)
+explains each step.
 
 ## Layout
 

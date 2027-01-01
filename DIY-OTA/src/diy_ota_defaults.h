@@ -10,7 +10,7 @@
 #include "sdkconfig.h"
 
 #ifndef CONFIG_DIY_OTA_SERVER_URL
-#define CONFIG_DIY_OTA_SERVER_URL "https://piruka.ddns.net:8443"
+#define CONFIG_DIY_OTA_SERVER_URL "https://piruka.ddns.net:9443"
 #endif
 
 #ifndef CONFIG_DIY_OTA_INITIAL_DELAY_SEC

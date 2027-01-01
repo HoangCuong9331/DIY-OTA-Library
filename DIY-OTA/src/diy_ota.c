@@ -12,6 +12,7 @@
 #include "diy_ota_defaults.h"
 
 #include "cJSON.h"
+#include "esp_app_desc.h"
 #include "esp_app_format.h"
 #include "esp_http_client.h"
 #include "esp_https_ota.h"
@@ -25,20 +26,24 @@
 #if CONFIG_ESP_HTTPS_OTA_DECRYPT_CB
 #include "esp_encrypted_img.h"
 #endif
+#if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+#include "esp_crt_bundle.h"
+#endif
 
 static const char *TAG = "diy_ota";
 
-#define DIY_OTA_URL_SIZE      512
-#define DIY_OTA_RESP_SIZE     1024
+#define DIY_OTA_URL_SIZE      1024
+#define DIY_OTA_RESP_SIZE     4096
 #define DIY_OTA_VERSION_SIZE  32
 
 typedef struct {
     char *server_url;
     char *api_key;
     char *model_name;
-    char *cloud_pem;
+    char *cloud_pem;  // may be NULL: use the CA bundle
     char *secret_pem; // may be NULL
     diy_ota_update_done_cb_t update_done_cb;
+    diy_ota_update_failed_cb_t update_failed_cb;
 } diy_ota_conf_t;
 
 typedef struct {
@@ -48,8 +53,12 @@ typedef struct {
 
 static diy_ota_conf_t *s_conf;
 static TaskHandle_t s_task;
+static ota_task_params_t s_params;
 static volatile bool s_stop_requested;
+static portMUX_TYPE s_task_mux = portMUX_INITIALIZER_UNLOCKED; // s_task, s_params, s_stop_requested
 static SemaphoreHandle_t s_check_lock; // one check at a time
+static SemaphoreHandle_t s_ctrl_lock;  // one start or stop at a time; never held while waiting for s_check_lock
+static bool s_restart_pending;         // installed, waiting for the app to restart; under s_check_lock
 
 /* ------------------------------------------------------------------ */
 /* Diagnostics / rollback                                             */
@@ -73,10 +82,14 @@ static void confirm_running_image(void)
     }
     if (diy_ota_diagnose()) {
         ESP_LOGI(TAG, "Diagnostics passed, marking image valid");
-        esp_ota_mark_app_valid_cancel_rollback();
+        esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Cannot confirm the update: %s", esp_err_to_name(err));
+        }
     } else {
         ESP_LOGE(TAG, "Diagnostics failed, rolling back");
-        esp_ota_mark_app_invalid_rollback_and_reboot();
+        esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot(); // returns only on failure
+        ESP_LOGE(TAG, "Cannot roll back: %s", esp_err_to_name(err));
     }
 }
 
@@ -114,14 +127,34 @@ static int compare_semver(const char *a, const char *b)
     return 0;
 }
 
+/** Seconds to ticks. pdMS_TO_TICKS() overflows after 71 minutes at 1000 Hz. */
+static TickType_t sec_to_ticks(uint32_t sec)
+{
+    uint64_t ticks = (uint64_t)sec * configTICK_RATE_HZ;
+    return ticks < portMAX_DELAY ? (TickType_t)ticks : portMAX_DELAY - 1;
+}
+
+/** Verify the server with cloud_pem, or with the CA bundle when it is not set. */
+static void set_server_verification(esp_http_client_config_t *cfg)
+{
+    if (s_conf->cloud_pem) {
+        cfg->cert_pem = s_conf->cloud_pem;
+        return;
+    }
+#if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+    cfg->crt_bundle_attach = esp_crt_bundle_attach;
+#endif
+}
+
 /** GET url with the device key; the body (NUL-terminated) goes into buf. */
 static esp_err_t http_get(const char *url, char *buf, size_t buf_size, int *status)
 {
     esp_http_client_config_t cfg = {
         .url = url,
-        .cert_pem = s_conf->cloud_pem,
         .timeout_ms = CONFIG_DIY_OTA_HTTP_TIMEOUT_MS,
+        .buffer_size_tx = DIY_OTA_URL_SIZE, // the request line holds the URL
     };
+    set_server_verification(&cfg);
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     if (!client) {
         return ESP_ERR_NO_MEM;
@@ -138,8 +171,10 @@ static esp_err_t http_get(const char *url, char *buf, size_t buf_size, int *stat
     esp_http_client_set_header(client, "Accept", "application/json");
 
     esp_err_t err = esp_http_client_open(client, 0);
+    if (err == ESP_OK && esp_http_client_fetch_headers(client) < 0) {
+        err = ESP_FAIL;
+    }
     if (err == ESP_OK) {
-        esp_http_client_fetch_headers(client);
         *status = esp_http_client_get_status_code(client);
         int total = 0;
         int r = 0;
@@ -150,6 +185,9 @@ static esp_err_t http_get(const char *url, char *buf, size_t buf_size, int *stat
         buf[total] = '\0';
         if (r < 0) {
             err = ESP_FAIL;
+        } else if (total == (int)buf_size - 1) {
+            ESP_LOGE(TAG, "Server response is too long");
+            err = ESP_ERR_INVALID_SIZE;
         }
     }
 
@@ -182,11 +220,11 @@ static esp_err_t json_string(const char *json, const char *key, char *out, size_
 
 static esp_err_t check_new_app(const esp_app_desc_t *new_app)
 {
-    esp_app_desc_t running;
-    if (esp_ota_get_partition_description(esp_ota_get_running_partition(), &running) == ESP_OK &&
-        compare_semver(new_app->version, running.version) <= 0) {
-        ESP_LOGW(TAG, "Downloaded image version %s is not newer than running %s",
-                 new_app->version, running.version);
+    const char *running = esp_app_get_description()->version;
+    if (compare_semver(new_app->version, running) <= 0) {
+        // Error level: the Arduino core leaves warnings out of the build.
+        ESP_LOGE(TAG, "Downloaded image version %s is not newer than running %s",
+                 new_app->version, running);
         return ESP_FAIL;
     }
     return ESP_OK;
@@ -276,10 +314,11 @@ static esp_err_t apply_update(const char *download_url)
 {
     esp_http_client_config_t http_cfg = {
         .url = download_url,
-        .cert_pem = s_conf->cloud_pem,
         .timeout_ms = CONFIG_DIY_OTA_HTTP_TIMEOUT_MS,
         .keep_alive_enable = true,
+        .buffer_size_tx = DIY_OTA_URL_SIZE,
     };
+    set_server_verification(&http_cfg);
     esp_https_ota_config_t ota_cfg = {
         .http_config = &http_cfg,
     };
@@ -374,13 +413,18 @@ abort_decrypt:
 
 esp_err_t diy_ota_setup(const ota_setup_config_t *config)
 {
-    if (config == NULL || config->api_key == NULL || config->model_name == NULL ||
-        config->cloud_pem == NULL) {
+    if (config == NULL || config->api_key == NULL || config->model_name == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
     if (s_conf != NULL) {
         return ESP_ERR_INVALID_STATE;
     }
+#if !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+    if (config->cloud_pem == NULL) {
+        ESP_LOGE(TAG, "Without cloud_pem, CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y is needed");
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+#endif
 #if !CONFIG_ESP_HTTPS_OTA_DECRYPT_CB
     if (config->secret_pem != NULL) {
         ESP_LOGE(TAG, "secret_pem needs CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y");
@@ -395,17 +439,24 @@ esp_err_t diy_ota_setup(const ota_setup_config_t *config)
     c->server_url = strdup(config->server_url ? config->server_url : CONFIG_DIY_OTA_SERVER_URL);
     c->api_key = strdup(config->api_key);
     c->model_name = strdup(config->model_name);
-    c->cloud_pem = strdup(config->cloud_pem);
+    c->cloud_pem = dup_or_null(config->cloud_pem);
     c->secret_pem = dup_or_null(config->secret_pem);
     c->update_done_cb = config->update_done_cb;
-    if (!c->server_url || !c->api_key || !c->model_name || !c->cloud_pem ||
+    c->update_failed_cb = config->update_failed_cb;
+    if (!c->server_url || !c->api_key || !c->model_name ||
+        (config->cloud_pem && !c->cloud_pem) ||
         (config->secret_pem && !c->secret_pem)) {
         conf_free(c);
         return ESP_ERR_NO_MEM;
     }
 
-    s_check_lock = xSemaphoreCreateMutex();
-    if (!s_check_lock) {
+    if (!s_check_lock) { // kept if an earlier setup ran out of memory
+        s_check_lock = xSemaphoreCreateMutex();
+    }
+    if (!s_ctrl_lock) {
+        s_ctrl_lock = xSemaphoreCreateMutex();
+    }
+    if (!s_check_lock || !s_ctrl_lock) {
         conf_free(c);
         return ESP_ERR_NO_MEM;
     }
@@ -415,14 +466,30 @@ esp_err_t diy_ota_setup(const ota_setup_config_t *config)
     return ESP_OK;
 }
 
+/** An app built for another flash mode than the bootloader can start, but reads
+ *  wrong data from flash, so it can't install updates. */
+static bool flash_reads_work(void)
+{
+    const char *version = esp_app_get_description()->version;
+    esp_app_desc_t in_flash;
+    esp_err_t err = esp_ota_get_partition_description(esp_ota_get_running_partition(), &in_flash);
+    if (err == ESP_OK && strncmp(in_flash.version, version, sizeof(in_flash.version)) == 0) {
+        return true;
+    }
+    ESP_LOGE(TAG, "Cannot update: flash returns wrong data. The app and bootloader probably use "
+             "different flash modes (QIO/DIO). Flash both from one build over USB");
+    return false;
+}
+
 esp_err_t diy_ota_check(diy_ota_update_prepare_cb_t update_prepare_cb)
 {
     if (s_conf == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
     if (xSemaphoreTake(s_check_lock, 0) != pdTRUE) {
-        ESP_LOGW(TAG, "A check is already running");
-        return ESP_OK;
+        /* No log here: stop_locked() may be deleting this task right now, and
+         * the log lock would stay taken. */
+        return ESP_ERR_NOT_FINISHED;
     }
 
     esp_err_t err = ESP_OK;
@@ -434,6 +501,15 @@ esp_err_t diy_ota_check(diy_ota_update_prepare_cb_t update_prepare_cb)
         err = ESP_ERR_NO_MEM;
         goto done;
     }
+    if (s_restart_pending) {
+        ESP_LOGI(TAG, "Update installed, waiting for a restart");
+        goto done;
+    }
+
+    if (!flash_reads_work()) {
+        err = ESP_ERR_NOT_SUPPORTED;
+        goto done;
+    }
 
     /* 1. Latest version for this model. */
     snprintf(url, DIY_OTA_URL_SIZE, "%s/api/v2/firmware?model=%s", s_conf->server_url, s_conf->model_name);
@@ -442,7 +518,12 @@ esp_err_t diy_ota_check(diy_ota_update_prepare_cb_t update_prepare_cb)
         ESP_LOGE(TAG, "Version check failed: %s", esp_err_to_name(err));
         goto done;
     }
-    if (status == 404) {
+    if (status == 404 && strstr(resp, "model not found")) {
+        ESP_LOGE(TAG, "The server has no model named %s", s_conf->model_name);
+        err = ESP_ERR_NOT_FOUND;
+        goto done;
+    }
+    if (status == 404 && strstr(resp, "no firmware for model")) {
         ESP_LOGI(TAG, "No firmware published for %s yet", s_conf->model_name);
         goto done;
     }
@@ -457,13 +538,9 @@ esp_err_t diy_ota_check(diy_ota_update_prepare_cb_t update_prepare_cb)
         goto done;
     }
 
-    esp_app_desc_t running;
-    err = esp_ota_get_partition_description(esp_ota_get_running_partition(), &running);
-    if (err != ESP_OK) {
-        goto done;
-    }
-    ESP_LOGI(TAG, "Running %s, server has %s", running.version, server_version);
-    if (compare_semver(server_version, running.version) <= 0) {
+    const char *running = esp_app_get_description()->version;
+    ESP_LOGI(TAG, "Running %s, server has %s", running, server_version);
+    if (compare_semver(server_version, running) <= 0) {
         goto done;
     }
 
@@ -471,9 +548,13 @@ esp_err_t diy_ota_check(diy_ota_update_prepare_cb_t update_prepare_cb)
     snprintf(url, DIY_OTA_URL_SIZE, "%s/api/v2/firmware/download/%s/%s",
              s_conf->server_url, s_conf->model_name, server_version);
     err = http_get(url, resp, DIY_OTA_RESP_SIZE, &status);
-    if (err != ESP_OK || status != 200) {
-        ESP_LOGE(TAG, "Download URL request failed: HTTP %d", status);
-        err = err != ESP_OK ? err : ESP_ERR_INVALID_RESPONSE;
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Download URL request failed: %s", esp_err_to_name(err));
+        goto done;
+    }
+    if (status != 200) {
+        ESP_LOGE(TAG, "Download URL request failed: HTTP %d %s", status, resp);
+        err = ESP_ERR_INVALID_RESPONSE;
         goto done;
     }
     err = json_string(resp, "url", url, DIY_OTA_URL_SIZE);
@@ -495,6 +576,7 @@ esp_err_t diy_ota_check(diy_ota_update_prepare_cb_t update_prepare_cb)
     resp = NULL;
     err = apply_update(url);
     if (err == ESP_OK) {
+        s_restart_pending = true;
         if (s_conf->update_done_cb) {
             s_conf->update_done_cb();
         } else {
@@ -502,6 +584,8 @@ esp_err_t diy_ota_check(diy_ota_update_prepare_cb_t update_prepare_cb)
             vTaskDelay(pdMS_TO_TICKS(1000));
             esp_restart();
         }
+    } else if (s_conf->update_failed_cb) {
+        s_conf->update_failed_cb(err);
     }
 
 done:
@@ -511,19 +595,57 @@ done:
     return err;
 }
 
+/** Reads the current settings. Returns false, and lets go of s_task, when the
+ *  task was asked to stop. */
+static bool task_should_run(ota_task_params_t *params)
+{
+    taskENTER_CRITICAL(&s_task_mux);
+    bool run = !s_stop_requested;
+    if (run) {
+        *params = s_params;
+    } else {
+        s_task = NULL;
+    }
+    taskEXIT_CRITICAL(&s_task_mux);
+    return run;
+}
+
 static void ota_check_task(void *arg)
 {
-    ota_task_params_t *params = (ota_task_params_t *)arg;
-    vTaskDelay(pdMS_TO_TICKS(CONFIG_DIY_OTA_INITIAL_DELAY_SEC * 1000ULL));
-    while (!s_stop_requested) {
-        diy_ota_check(params->update_prepare_cb);
-        if (s_stop_requested) {
+    (void)arg;
+    ota_task_params_t params;
+    vTaskDelay(sec_to_ticks(CONFIG_DIY_OTA_INITIAL_DELAY_SEC));
+    while (task_should_run(&params)) {
+        diy_ota_check(params.update_prepare_cb);
+        if (!task_should_run(&params)) { // the settings may have changed
             break;
         }
-        vTaskDelay(pdMS_TO_TICKS(params->interval_sec * 1000ULL));
+        vTaskDelay(sec_to_ticks(params.interval_sec));
     }
-    s_task = NULL;
     vTaskDelete(NULL);
+}
+
+/** Stops the task. The caller holds s_ctrl_lock. */
+static void stop_locked(void)
+{
+    if (s_task == NULL) {
+        return;
+    }
+    /* Never kill the task in the middle of a download/flash write. If no
+     * check is running the task is sleeping and can be deleted right away;
+     * otherwise ask it to exit once the current check is done. */
+    if (xSemaphoreTake(s_check_lock, 0) == pdTRUE) {
+        taskENTER_CRITICAL(&s_task_mux);
+        TaskHandle_t task = s_task; // NULL if the task has just exited
+        s_task = NULL;
+        taskEXIT_CRITICAL(&s_task_mux);
+        if (task != NULL) {
+            vTaskDelete(task);
+        }
+        xSemaphoreGive(s_check_lock);
+    } else {
+        s_stop_requested = true;
+    }
 }
 
 esp_err_t diy_ota_periodic_check(uint32_t interval_sec,
@@ -535,39 +657,36 @@ esp_err_t diy_ota_periodic_check(uint32_t interval_sec,
     if (s_conf == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    diy_ota_stop_periodic_check();
-    if (s_task != NULL) {
-        /* Previous task is finishing an update; it exits on its own. */
-        return ESP_ERR_INVALID_STATE;
-    }
+    xSemaphoreTake(s_ctrl_lock, portMAX_DELAY);
+    stop_locked();
 
-    static ota_task_params_t params; // lives as long as the task
-    params.update_prepare_cb = update_prepare_cb;
-    params.interval_sec = interval_sec;
+    /* A check is running if the task is still there. Keep the task: it picks
+     * up the new settings once that check is done. */
+    taskENTER_CRITICAL(&s_task_mux);
+    s_params.update_prepare_cb = update_prepare_cb;
+    s_params.interval_sec = interval_sec;
     s_stop_requested = false;
+    bool running = s_task != NULL;
+    taskEXIT_CRITICAL(&s_task_mux);
 
-    if (xTaskCreate(ota_check_task, "diy_ota", CONFIG_DIY_OTA_TASK_STACK_SIZE, &params,
+    esp_err_t err = ESP_OK;
+    if (!running &&
+        xTaskCreate(ota_check_task, "diy_ota", CONFIG_DIY_OTA_TASK_STACK_SIZE, NULL,
                     CONFIG_DIY_OTA_TASK_PRIORITY, &s_task) != pdPASS) {
         s_task = NULL;
-        return ESP_ERR_NO_MEM;
+        err = ESP_ERR_NO_MEM;
     }
-    return ESP_OK;
+    xSemaphoreGive(s_ctrl_lock);
+    return err;
 }
 
 esp_err_t diy_ota_stop_periodic_check(void)
 {
-    if (s_task == NULL) {
+    if (s_conf == NULL) { // never set up, so nothing can be running
         return ESP_OK;
     }
-    /* Never kill the task in the middle of a download/flash write. If no
-     * check is running the task is sleeping and can be deleted right away;
-     * otherwise ask it to exit once the current check is done. */
-    if (xSemaphoreTake(s_check_lock, 0) == pdTRUE) {
-        vTaskDelete(s_task);
-        s_task = NULL;
-        xSemaphoreGive(s_check_lock);
-    } else {
-        s_stop_requested = true;
-    }
+    xSemaphoreTake(s_ctrl_lock, portMAX_DELAY);
+    stop_locked();
+    xSemaphoreGive(s_ctrl_lock);
     return ESP_OK;
 }

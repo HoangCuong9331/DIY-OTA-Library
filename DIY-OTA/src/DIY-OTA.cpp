@@ -31,7 +31,7 @@ bool DIYOTA::setup(const String &apiKey,
     ota_setup_config_t config = {};
     config.api_key = apiKey.c_str();
     config.model_name = modelName.c_str();
-    config.cloud_pem = serverPem.c_str();
+    config.cloud_pem = serverPem.length() > 0 ? serverPem.c_str() : nullptr;
     config.secret_pem = secretPem.length() > 0 ? secretPem.c_str() : nullptr;
 
     // diy_ota_setup copies every string, so the Strings may go out of scope.

@@ -14,28 +14,29 @@ DIYOTA ota;
 // Arduino core accepts every update before setup() runs.
 extern "C" bool verifyRollbackLater() { return true; }
 
-// Optional: runs once, inside ota.setup(), on the first start after an update.
-// Return false to go back to the previous version.
+// Runs once, inside ota.setup(), on the first start after an update. Returning
+// false goes back to the previous version. An update that can't join Wi-Fi
+// could never be replaced over the air, so don't keep it.
 extern "C" bool diy_ota_diagnose(void) {
-    // e.g. check that a critical sensor is responding.
-    return true;
+    return WiFi.status() == WL_CONNECTED;
 }
 
 void setup() {
     Serial.begin(115200);
     Serial.printf("Hello from version %s\n", FW_VERSION);
 
-    // Call this on every boot. It also confirms a newly installed update.
-    if (!ota.setup(DEVICE_KEY, MODEL_NAME, SERVER_CERT)) {
+    // Wait up to 30 seconds. Don't wait forever, or a bad update is never undone.
+    WiFi.begin(WIFI_NAME, WIFI_PASSWORD);
+    for (int i = 0; i < 60 && WiFi.status() != WL_CONNECTED; i++) {
+        delay(500);
+    }
+    Serial.println(WiFi.status() == WL_CONNECTED ? "Wi-Fi connected" : "No Wi-Fi yet");
+
+    // Call this on every boot, after trying Wi-Fi. It confirms a new update.
+    if (!ota.setup(DEVICE_KEY, MODEL_NAME)) {
         Serial.println("OTA setup failed");
         return;
     }
-
-    WiFi.begin(WIFI_NAME, WIFI_PASSWORD);
-    while (WiFi.status() != WL_CONNECTED) {
-        delay(500);
-    }
-    Serial.println("Wi-Fi connected");
 
     // Check now. If there is an update, this installs it and restarts.
     Serial.println(ota.check() ? "Update check finished" : "Update check failed");

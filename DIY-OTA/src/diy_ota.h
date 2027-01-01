@@ -40,6 +40,15 @@ typedef esp_err_t (*diy_ota_update_prepare_cb_t)(void);
  */
 typedef void (*diy_ota_update_done_cb_t)(void);
 
+/**
+ * @brief Called when an update could not be downloaded or installed after the
+ *        update-prepare hook agreed to it.
+ *
+ * The device keeps running the current version. Undo here what the prepare
+ * hook did, such as switching something off.
+ */
+typedef void (*diy_ota_update_failed_cb_t)(esp_err_t err);
+
 typedef struct {
     /** Server base URL, e.g. "https://ota.example.com:8443". NULL → CONFIG_DIY_OTA_SERVER_URL. */
     const char *server_url;
@@ -47,7 +56,11 @@ typedef struct {
     const char *api_key;
     /** Model name registered on the server, e.g. "Li3001". Required. */
     const char *model_name;
-    /** NUL-terminated PEM certificate used to verify the server's TLS identity. Required. */
+    /**
+     * NUL-terminated PEM certificate(s) used to verify the server's TLS
+     * identity. NULL → any public CA in the esp-idf certificate bundle is
+     * trusted (needs CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y).
+     */
     const char *cloud_pem;
     /**
      * NUL-terminated PEM RSA-3072 private key used to decrypt pre-encrypted
@@ -57,6 +70,8 @@ typedef struct {
     const char *secret_pem;
     /** Optional, see diy_ota_update_done_cb_t. */
     diy_ota_update_done_cb_t update_done_cb;
+    /** Optional, see diy_ota_update_failed_cb_t. */
+    diy_ota_update_failed_cb_t update_failed_cb;
 } ota_setup_config_t;
 
 /**
@@ -79,7 +94,8 @@ bool diy_ota_diagnose(void);
  * @return ESP_ERR_INVALID_ARG if a required field is missing.
  * @return ESP_ERR_INVALID_STATE if already initialized.
  * @return ESP_ERR_NOT_SUPPORTED if secret_pem is set but
- *         CONFIG_ESP_HTTPS_OTA_DECRYPT_CB is disabled.
+ *         CONFIG_ESP_HTTPS_OTA_DECRYPT_CB is disabled, or cloud_pem is NULL
+ *         but CONFIG_MBEDTLS_CERTIFICATE_BUNDLE is disabled.
  * @return ESP_ERR_NO_MEM on allocation failure.
  */
 esp_err_t diy_ota_setup(const ota_setup_config_t *config);
@@ -88,9 +104,11 @@ esp_err_t diy_ota_setup(const ota_setup_config_t *config);
  * @brief Start (or restart) periodic background OTA checks.
  *
  * Spawns a task that waits CONFIG_DIY_OTA_INITIAL_DELAY_SEC, then calls the
- * equivalent of diy_ota_check() every @p interval_sec seconds.
+ * equivalent of diy_ota_check() every @p interval_sec seconds. If a check is
+ * running, the new settings apply once it and any current wait are over.
  *
  * @return ESP_OK on success.
+ * @return ESP_ERR_NO_MEM if the task could not be created.
  * @return ESP_ERR_INVALID_ARG if interval_sec is 0.
  * @return ESP_ERR_INVALID_STATE if diy_ota_setup() has not been called.
  */
@@ -113,6 +131,12 @@ esp_err_t diy_ota_stop_periodic_check(void);
  *
  * @return ESP_OK if the check completed (whether or not an update was found).
  * @return ESP_ERR_INVALID_STATE if diy_ota_setup() has not been called.
+ * @return ESP_ERR_NOT_FINISHED if another check is running. Nothing was
+ *         checked, and @p update_prepare_cb will not be called.
+ * @return ESP_ERR_NOT_SUPPORTED if the app can't read its own flash correctly,
+ *         usually because it was built for another flash mode than the
+ *         bootloader. Nothing was checked.
+ * @return ESP_ERR_NOT_FOUND if the server has no model with this name.
  * @return ESP_ERR_INVALID_RESPONSE for unexpected server responses.
  * @return other esp_err_t on network, TLS, decrypt or flash errors.
  */
