@@ -2,7 +2,7 @@ menu "DIY-OTA"
 
     config DIY_OTA_SERVER_URL
         string "Default OTA server URL"
-        default "https://piruka.ddns.net:8443"
+        default "https://piruka.ddns.net:9443"
         help
             Base URL of the ota-distribute server, used when
             ota_setup_config_t.server_url is NULL. No trailing slash.

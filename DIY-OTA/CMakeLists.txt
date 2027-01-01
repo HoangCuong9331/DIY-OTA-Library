@@ -14,5 +14,5 @@
 idf_component_register(
     SRCS "src/diy_ota.c"
     INCLUDE_DIRS "src"
-    REQUIRES esp_http_client esp_https_ota app_update bootloader_support json log esp_system
+    REQUIRES esp_http_client esp_https_ota app_update esp_app_format bootloader_support json log esp_system mbedtls
 )

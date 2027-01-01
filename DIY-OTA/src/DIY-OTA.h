@@ -16,7 +16,7 @@
  * DIYOTA ota;
  *
  * void setup() {
- *   ota.setup("my-api-key", "my-model-name", server_root_ca_pem);
+ *   ota.setup("my-api-key", "my-model-name");
  *   ota.periodicCheck(3600); // check every hour
  * }
  * @endcode
@@ -44,15 +44,16 @@ public:
      *                         DIY-OTA server.
      * @param modelName        Device/model identifier reported to the
      *                         server.
-     * @param serverPem        Root CA certificate (PEM) used to verify the
-     *                         OTA server's TLS identity.
+     * @param serverPem        Optional root CA certificate (PEM) used to verify
+     *                         the OTA server's TLS identity. Empty = trust the
+     *                         public CAs built into the Arduino core.
      * @param secretPem        Optional RSA-3072 private key (PEM) used to
      *                         decrypt pre-encrypted firmware. Empty = plain.
      * @return true on success, false otherwise.
      */
     bool setup(const String &apiKey,
                const String &modelName,
-               const String &serverPem,
+               const String &serverPem = String(),
                const String &secretPem = String());
 
     /**

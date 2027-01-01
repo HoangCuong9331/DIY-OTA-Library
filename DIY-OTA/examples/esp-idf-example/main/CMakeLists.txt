@@ -1,3 +1,2 @@
 idf_component_register(SRCS "main.c"
-                       INCLUDE_DIRS "."
-                       REQUIRES diy_ota nvs_flash esp_netif esp_event)
+                       INCLUDE_DIRS ".")

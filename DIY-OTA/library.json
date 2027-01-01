@@ -1,17 +1,16 @@
 {
   "name": "DIY-OTA",
-  "version": "0.1.0",
+  "version": "0.0.3",
   "description": "DIY OTA update client for ESP32, with esp-idf (C) and Arduino (C++) interfaces.",
   "keywords": ["ota", "update", "esp32", "esp-idf"],
   "authors": [
     {
-      "name": "Your Name",
-      "email": "you@example.com"
+      "name": "HoangCuong9331"
     }
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/your-org/DIY-OTA.git"
+    "url": "https://github.com/HoangCuong9331/DIY-OTA-Library.git"
   },
   "frameworks": ["arduino", "espidf"],
   "platforms": ["espressif32"],
