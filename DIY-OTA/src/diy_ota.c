@@ -44,6 +44,7 @@ typedef struct {
     char *secret_pem; // may be NULL
     diy_ota_update_done_cb_t update_done_cb;
     diy_ota_update_failed_cb_t update_failed_cb;
+    uint32_t rollback_retry_sec;
 } diy_ota_conf_t;
 
 typedef struct {
@@ -59,6 +60,8 @@ static portMUX_TYPE s_task_mux = portMUX_INITIALIZER_UNLOCKED; // s_task, s_para
 static SemaphoreHandle_t s_check_lock; // one check at a time
 static SemaphoreHandle_t s_ctrl_lock;  // one start or stop at a time; never held while waiting for s_check_lock
 static bool s_restart_pending;         // installed, waiting for the app to restart; under s_check_lock
+static char s_rolled_back[DIY_OTA_VERSION_SIZE]; // version that was undone, or ""; set once by setup
+static TickType_t s_rolled_back_since;
 
 /* ------------------------------------------------------------------ */
 /* Diagnostics / rollback                                             */
@@ -91,6 +94,20 @@ static void confirm_running_image(void)
         esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot(); // returns only on failure
         ESP_LOGE(TAG, "Cannot roll back: %s", esp_err_to_name(err));
     }
+}
+
+/** Finds the version that the bootloader or diy_ota_diagnose() undid, if any.
+ *  ESP-IDF keeps this until the slot is used again, so it survives restarts. */
+static void remember_rolled_back_version(void)
+{
+    const esp_partition_t *undone = esp_ota_get_last_invalid_partition();
+    esp_app_desc_t desc;
+    if (undone == NULL || undone == esp_ota_get_running_partition() ||
+        esp_ota_get_partition_description(undone, &desc) != ESP_OK) {
+        return;
+    }
+    snprintf(s_rolled_back, sizeof(s_rolled_back), "%.*s", (int)sizeof(desc.version) - 1, desc.version);
+    s_rolled_back_since = xTaskGetTickCount();
 }
 
 /* ------------------------------------------------------------------ */
@@ -443,6 +460,8 @@ esp_err_t diy_ota_setup(const ota_setup_config_t *config)
     c->secret_pem = dup_or_null(config->secret_pem);
     c->update_done_cb = config->update_done_cb;
     c->update_failed_cb = config->update_failed_cb;
+    c->rollback_retry_sec = config->rollback_retry_sec ? config->rollback_retry_sec
+                                                       : CONFIG_DIY_OTA_ROLLBACK_RETRY_SEC;
     if (!c->server_url || !c->api_key || !c->model_name ||
         (config->cloud_pem && !c->cloud_pem) ||
         (config->secret_pem && !c->secret_pem)) {
@@ -463,7 +482,26 @@ esp_err_t diy_ota_setup(const ota_setup_config_t *config)
     s_conf = c;
 
     confirm_running_image();
+    remember_rolled_back_version();
     return ESP_OK;
+}
+
+/** True while it is too early to try the version that was rolled back again. */
+static bool must_wait_after_rollback(const char *server_version)
+{
+    if (s_rolled_back[0] == '\0' || compare_semver(server_version, s_rolled_back) != 0) {
+        return false;
+    }
+    TickType_t waited = xTaskGetTickCount() - s_rolled_back_since;
+    TickType_t wait = sec_to_ticks(s_conf->rollback_retry_sec);
+    if (waited >= wait) {
+        s_rolled_back[0] = '\0';
+        return false;
+    }
+    // Error level: the Arduino core leaves warnings out of the build.
+    ESP_LOGE(TAG, "Version %s was rolled back. Trying it again in %" PRIu32 " seconds",
+             server_version, (uint32_t)((wait - waited) / configTICK_RATE_HZ));
+    return true;
 }
 
 /** An app built for another flash mode than the bootloader can start, but reads
@@ -540,7 +578,7 @@ esp_err_t diy_ota_check(diy_ota_update_prepare_cb_t update_prepare_cb)
 
     const char *running = esp_app_get_description()->version;
     ESP_LOGI(TAG, "Running %s, server has %s", running, server_version);
-    if (compare_semver(server_version, running) <= 0) {
+    if (compare_semver(server_version, running) <= 0 || must_wait_after_rollback(server_version)) {
         goto done;
     }
 

@@ -489,6 +489,22 @@ The Arduino `DIYOTA` class doesn't have these options. If you need them, add `#i
 
 These functions run in the library's own task during scheduled checks, not in `loop()` or `app_main()`. Protect any data they share with the rest of your code. Keep `before_update` short, because the download must start within 15 minutes.
 
+### Retry a version that was undone
+
+If a new version fails its trial and the device goes back to the previous one, the library waits a day before it installs the same version again. A newer version is installed at the next check, without waiting. To change the wait, set the number of seconds before setup:
+
+```c
+// ESP-IDF, in your config
+.rollback_retry_sec = 6 * 3600,
+```
+
+```cpp
+// Arduino, before ota.setup()
+ota.setRollbackRetry(6 * 3600);
+```
+
+Use `1` to try again at every check. The wait is counted from the last start, so a device that restarts or wakes from deep sleep more often than this skips the version until you upload a newer one.
+
 ### Check when you choose
 
 Call `diy_ota_check(NULL)`, for example when a button is pressed. It waits until the check, and any update, has finished. If a scheduled check is already running, it returns `ESP_ERR_NOT_FINISHED` at once (`ota.check()` returns `false`). Call `diy_ota_stop_periodic_check()` to stop scheduled checks.
@@ -502,6 +518,7 @@ The Arduino IDE has no menuconfig, so sketches built there use the defaults belo
 | `DIY_OTA_SERVER_URL` | `https://piruka.ddns.net:9443` | The update server |
 | `DIY_OTA_INITIAL_DELAY_SEC` | 60 | Seconds before the first scheduled check |
 | `DIY_OTA_HTTP_TIMEOUT_MS` | 10000 | Network timeout. Raise it for weak Wi-Fi. |
+| `DIY_OTA_ROLLBACK_RETRY_SEC` | 86400 | Seconds before a version that was undone is tried again, if your code doesn't set it |
 | `DIY_OTA_TASK_STACK_SIZE` | 8192 | Stack for the checking task, in bytes |
 | `DIY_OTA_TASK_PRIORITY` | 5 | FreeRTOS priority of the checking task |
 
@@ -573,7 +590,7 @@ Upload the `_secure.bin` file. The app should show its type as **Encrypted image
 
 With `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` on, or `verifyRollbackLater()` in an Arduino IDE sketch, a new version is on trial until `diy_ota_setup()` confirms it. If it crashes or restarts before then, the device returns to the previous version.
 
-**Connect to Wi-Fi before you call `diy_ota_setup()`**, as the examples do. If you confirm an update first and it then can't join Wi-Fi, the device can only be fixed over USB. An update that starts while your Wi-Fi is down is also undone, and is installed again at a later check.
+**Connect to Wi-Fi before you call `diy_ota_setup()`**, as the examples do. If you confirm an update first and it then can't join Wi-Fi, the device can only be fixed over USB. An update that starts while your Wi-Fi is down is also undone, and is [tried again a day later](#retry-a-version-that-was-undone).
 
 Give your own Wi-Fi code a time limit. The ESP-IDF helper `example_connect()` used in this guide may wait forever if the network gives the device no address, so replace it before you ship a product.
 
@@ -652,6 +669,7 @@ diy_ota_periodic_check(6 * 3600 + esp_random() % 3600, NULL);
 | The server has no model named … | The model name in your code is misspelled. Capital letters matter. |
 | No firmware published for … | Nothing has been uploaded to this model yet. |
 | Downloaded image version … is not newer | The version you typed in the app doesn't match the one in the file. Raise both and upload again. In the Arduino IDE, also check that `app_version.c` is in your sketch folder. |
+| Version … was rolled back | That version failed its trial on this device. Upload a fixed, higher version, or wait for the next try. |
 | secret_pem needs CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y | Turn that option on and flash over USB. |
 | Cannot start decryption | The embedded private key is not a valid RSA-3072 PEM file. |
 | esp_https_ota_begin failed, or Download failed | Check that the app fits in the OTA slot and that Wi-Fi is stable. For encrypted models, check that you encrypted with the matching public key. |

@@ -17,6 +17,14 @@ menu "DIY-OTA"
         default 10000
         range 1000 120000
 
+    config DIY_OTA_ROLLBACK_RETRY_SEC
+        int "Wait before retrying a rolled-back version (seconds)"
+        default 86400
+        range 1 2592000
+        help
+            Used when ota_setup_config_t.rollback_retry_sec is 0. Counted from
+            the last start. Newer versions are installed without waiting.
+
     config DIY_OTA_TASK_STACK_SIZE
         int "Periodic check task stack size"
         default 8192

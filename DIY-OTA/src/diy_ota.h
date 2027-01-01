@@ -72,6 +72,13 @@ typedef struct {
     diy_ota_update_done_cb_t update_done_cb;
     /** Optional, see diy_ota_update_failed_cb_t. */
     diy_ota_update_failed_cb_t update_failed_cb;
+    /**
+     * Seconds to wait before installing a version again after it was rolled
+     * back. Counted from the last start. A different, newer version is
+     * installed without waiting. 0 → CONFIG_DIY_OTA_ROLLBACK_RETRY_SEC (one
+     * day). Use 1 to try again at every check.
+     */
+    uint32_t rollback_retry_sec;
 } ota_setup_config_t;
 
 /**

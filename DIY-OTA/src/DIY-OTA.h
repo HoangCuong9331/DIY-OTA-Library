@@ -57,6 +57,17 @@ public:
                const String &secretPem = String());
 
     /**
+     * @brief Set how long to wait before installing a version again after it
+     *        was rolled back. Call it before setup().
+     *
+     * Newer versions are installed without waiting.
+     *
+     * @param seconds Counted from the last start. 0 = the default, one day.
+     *                1 = try again at every check.
+     */
+    void setRollbackRetry(uint32_t seconds);
+
+    /**
      * @brief Start (or restart) periodic background OTA checks.
      *
      * @param interval Interval between checks, in seconds.
@@ -77,4 +88,5 @@ private:
     DIYOTA &operator=(const DIYOTA &) = delete;
 
     bool _isSetup;
+    uint32_t _rollbackRetry;
 };
