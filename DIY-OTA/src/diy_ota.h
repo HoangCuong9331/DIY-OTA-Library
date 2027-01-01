@@ -98,7 +98,8 @@ bool diy_ota_diagnose(void);
  * diy_ota_check() or diy_ota_periodic_check().
  *
  * @return ESP_OK on success.
- * @return ESP_ERR_INVALID_ARG if a required field is missing.
+ * @return ESP_ERR_INVALID_ARG if a required field is missing, or secret_pem is
+ *         not an RSA-3072 private key.
  * @return ESP_ERR_INVALID_STATE if already initialized.
  * @return ESP_ERR_NOT_SUPPORTED if secret_pem is set but
  *         CONFIG_ESP_HTTPS_OTA_DECRYPT_CB is disabled, or cloud_pem is NULL
@@ -135,6 +136,9 @@ esp_err_t diy_ota_stop_periodic_check(void);
  * If the server has a newer version than the running app, calls
  * @p update_prepare_cb, downloads and applies it, then restarts (or calls
  * update_done_cb).
+ *
+ * Blocks for the whole download. Call it from a task with a stack of at least
+ * 8192 bytes, not from app_main() with its default stack.
  *
  * @return ESP_OK if the check completed (whether or not an update was found).
  * @return ESP_ERR_INVALID_STATE if diy_ota_setup() has not been called.

@@ -25,6 +25,11 @@
 
 #if CONFIG_ESP_HTTPS_OTA_DECRYPT_CB
 #include "esp_encrypted_img.h"
+#include "esp_random.h"
+#include "mbedtls/pk.h"
+#if !CONFIG_PRE_ENCRYPTED_OTA_USE_RSA || CONFIG_PRE_ENCRYPTED_RSA_USE_DS
+#error "DIY-OTA needs CONFIG_PRE_ENCRYPTED_OTA_USE_RSA=y, with CONFIG_PRE_ENCRYPTED_RSA_USE_DS off"
+#endif
 #endif
 #if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
 #include "esp_crt_bundle.h"
@@ -242,7 +247,7 @@ static esp_err_t check_new_app(const esp_app_desc_t *new_app)
         // Error level: the Arduino core leaves warnings out of the build.
         ESP_LOGE(TAG, "Downloaded image version %s is not newer than running %s",
                  new_app->version, running);
-        return ESP_FAIL;
+        return ESP_ERR_INVALID_VERSION;
     }
     return ESP_OK;
 }
@@ -270,7 +275,11 @@ static esp_err_t check_first_chunk(decrypt_ctx_t *ctx, decrypt_cb_arg_t *args)
     ctx->app_desc_checked = true;
     const size_t offset = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t);
     esp_err_t err = ESP_ERR_INVALID_SIZE;
-    if (args->data_out_len >= offset + sizeof(esp_app_desc_t)) {
+    if (args->data_out_len > 0 && (uint8_t)args->data_out[0] != ESP_IMAGE_HEADER_MAGIC) {
+        ESP_LOGE(TAG, "The file is not an app image%s",
+                 ctx->handle ? "" : ". If it is encrypted, set secret_pem");
+        err = ESP_ERR_OTA_VALIDATE_FAILED;
+    } else if (args->data_out_len >= offset + sizeof(esp_app_desc_t)) {
         err = check_new_app((const esp_app_desc_t *)&args->data_out[offset]);
     }
     if (err != ESP_OK) {
@@ -294,6 +303,7 @@ static esp_err_t decrypt_cb(decrypt_cb_arg_t *args, void *user_ctx)
     };
     esp_err_t err = esp_encrypted_img_decrypt_data(ctx->handle, &pargs);
     if (err != ESP_OK && err != ESP_ERR_NOT_FINISHED) {
+        free(pargs.data_out); // may be allocated already
         return err;
     }
 
@@ -325,6 +335,29 @@ static esp_err_t passthrough_cb(decrypt_cb_arg_t *args, void *user_ctx)
     args->data_out_len = args->data_in_len;
     return check_first_chunk((decrypt_ctx_t *)user_ctx, args);
 }
+
+static int key_check_random(void *ctx, unsigned char *out, size_t len)
+{
+    (void)ctx;
+    esp_fill_random(out, len);
+    return 0;
+}
+
+/** Finds a wrong or damaged key at setup instead of at the first update. */
+static bool is_rsa3072_private_key(const char *pem)
+{
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    int ret = mbedtls_pk_parse_key(&pk, (const unsigned char *)pem, strlen(pem) + 1, NULL, 0,
+                                   key_check_random, NULL);
+    bool ok = ret == 0 && mbedtls_pk_get_type(&pk) == MBEDTLS_PK_RSA &&
+              mbedtls_pk_get_bitlen(&pk) == 3072;
+    mbedtls_pk_free(&pk);
+    if (!ok) {
+        ESP_LOGE(TAG, "secret_pem is not a valid RSA-3072 private key (-0x%04x)", (unsigned)-ret);
+    }
+    return ok;
+}
 #endif
 
 static esp_err_t apply_update(const char *download_url)
@@ -349,8 +382,8 @@ static esp_err_t apply_update(const char *download_url)
         };
         dctx.handle = esp_encrypted_img_decrypt_start(&dcfg);
         if (!dctx.handle) {
-            ESP_LOGE(TAG, "Cannot start decryption (invalid private key?)");
-            return ESP_FAIL;
+            ESP_LOGE(TAG, "Cannot start decryption: out of memory");
+            return ESP_ERR_NO_MEM;
         }
         ota_cfg.decrypt_cb = decrypt_cb;
         ota_cfg.decrypt_user_ctx = &dctx;
@@ -376,6 +409,9 @@ static esp_err_t apply_update(const char *download_url)
         err = esp_https_ota_get_img_desc(ota, &desc);
         if (err == ESP_OK) {
             err = check_new_app(&desc);
+        } else {
+            ESP_LOGE(TAG, "Cannot read the new app: %s. If the file is encrypted, set secret_pem",
+                     esp_err_to_name(err));
         }
         if (err != ESP_OK) {
             goto abort_ota;
@@ -387,10 +423,10 @@ static esp_err_t apply_update(const char *download_url)
         ESP_LOGD(TAG, "Image bytes read: %d", esp_https_ota_get_image_len_read(ota));
     }
     if (err != ESP_OK || !esp_https_ota_is_complete_data_received(ota)) {
-        ESP_LOGE(TAG, "Download failed: %s", esp_err_to_name(err));
         if (err == ESP_OK) {
-            err = ESP_FAIL;
+            err = ESP_ERR_INVALID_SIZE; // the connection closed early
         }
+        ESP_LOGE(TAG, "Download failed: %s", esp_err_to_name(err));
         goto abort_ota;
     }
 
@@ -446,6 +482,11 @@ esp_err_t diy_ota_setup(const ota_setup_config_t *config)
     if (config->secret_pem != NULL) {
         ESP_LOGE(TAG, "secret_pem needs CONFIG_ESP_HTTPS_OTA_DECRYPT_CB=y");
         return ESP_ERR_NOT_SUPPORTED;
+    }
+#else
+    // Before confirm_running_image(), so an update with a bad key is undone.
+    if (config->secret_pem != NULL && !is_rsa3072_private_key(config->secret_pem)) {
+        return ESP_ERR_INVALID_ARG;
     }
 #endif
 
